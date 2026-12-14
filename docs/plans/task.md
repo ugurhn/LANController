@@ -6,9 +6,9 @@
 | 4 | Derin mühendislik tasarımını sun ve onay al | Done |
 | 5 | Tasarım dokümanını `docs/plans/` altına yaz | Done |
 | 6 | Uygulama planını `writing-plans` ile hazırla | Done |
-| 7 | Task 1: Python Server Scaffolding, Config & QR Pairing | Pending |
-| 8 | Task 2: Typed WebSocket Protocol & Hub Routing | Pending |
-| 9 | Task 3: Win32 Low-Latency Input, Unicode Keyboard, Window & Power | Pending |
+| 7 | Task 1: Python Server Scaffolding, Config & QR Pairing | Done |
+| 8 | Task 2: Typed WebSocket Protocol & Hub Routing | Done |
+| 9 | Task 3: Win32 Low-Latency Input, Unicode Keyboard, Window & Power | In Progress |
 | 10 | Task 4: Windows CoreAudio Engine & SMTC Media Fallback | Pending |
 | 11 | Task 5: Cursor Loupe, Sleep Timer, System Tray & Entrypoint | Pending |
 | 12 | Task 6: Opera GX MV3 Extension Scaffolding & Shared Protocol | Pending |
