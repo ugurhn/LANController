@@ -11,6 +11,7 @@ import {
   PaperPlaneRight,
   Trash,
 } from "@phosphor-icons/react";
+import { getDict, type Locale } from "../i18n";
 import type { WindowInfo } from "../types/protocol";
 
 export function TrackpadView({
@@ -18,12 +19,15 @@ export function TrackpadView({
   windows,
   clipboardText,
   send,
+  locale,
 }: {
   token: string;
   windows: WindowInfo[];
   clipboardText?: string;
   send: (type: string, payload?: Record<string, unknown>) => void;
+  locale?: Locale;
 }) {
+  const t = getDict(locale);
   const [sniper, setSniper] = useState(false);
   const [dragLock, setDragLock] = useState(false);
   const [text, setText] = useState("");
@@ -72,7 +76,7 @@ export function TrackpadView({
       <div className="flex items-center gap-2 overflow-x-auto pb-1">
         <button
           type="button"
-          aria-label="Pencereleri Yenile"
+          aria-label={t.refreshWindows}
           onClick={() => send("system:windows_list")}
           className="min-w-[40px] min-h-[40px] rounded-xl bg-[#181818] text-slate-300 flex items-center justify-center shrink-0"
         >
@@ -140,9 +144,9 @@ export function TrackpadView({
         className="h-44 rounded-3xl bg-[#0C0C0D] border border-white/10 touch-none flex flex-col items-center justify-center gap-1 text-xs text-slate-500"
       >
         <span className="font-medium text-slate-400">
-          TRACKPAD ({sniper ? "HASSAS MOD" : "NORMAL"})
+          TRACKPAD ({sniper ? t.trackpadPrecision : t.trackpadNormal})
         </span>
-        <span className="text-[11px] text-slate-600">Tek parmak fare · İki parmak kaydırma · Dokun tıkla</span>
+        <span className="text-[11px] text-slate-600">{t.trackpadHint}</span>
       </div>
 
       <div className="grid grid-cols-4 gap-2">
@@ -151,14 +155,14 @@ export function TrackpadView({
           onClick={() => send("input:mouse_click", { button: "left" })}
           className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs font-medium"
         >
-          Sol Tık
+          {t.leftClick}
         </button>
         <button
           type="button"
           onClick={() => send("input:mouse_click", { button: "right" })}
           className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs font-medium"
         >
-          Sağ Tık
+          {t.rightClick}
         </button>
         <button
           type="button"
@@ -167,14 +171,14 @@ export function TrackpadView({
             sniper ? "bg-[#E11D48] text-white" : "bg-[#0C0C0D] border border-white/10"
           }`}
         >
-          <Crosshair size={16} /> Hassas
+          <Crosshair size={16} /> {t.sniper}
         </button>
         <button
           type="button"
           onClick={openLoupe}
           className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 flex items-center justify-center gap-1 text-xs font-medium"
         >
-          <MagnifyingGlassPlus size={16} /> Büyüteç
+          <MagnifyingGlassPlus size={16} /> {t.loupe}
         </button>
       </div>
 
@@ -183,7 +187,7 @@ export function TrackpadView({
           rows={3}
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder="Sesli dikte veya prompt yaz..."
+          placeholder={t.promptPlaceholder}
           className="w-full p-2.5 rounded-xl bg-[#181818] border border-white/5 text-sm text-slate-50 resize-none"
         />
         <div className="grid grid-cols-3 gap-2">
@@ -192,33 +196,33 @@ export function TrackpadView({
             onClick={() => send("clipboard:pull")}
             className="min-h-[44px] rounded-xl bg-[#181818] text-xs flex items-center justify-center gap-1"
           >
-            <ClipboardText size={15} /> Pano Çek
+            <ClipboardText size={15} /> {t.pullClipboard}
           </button>
           <button
             type="button"
             onClick={() => dispatchPrompt(false)}
             className="min-h-[44px] rounded-xl bg-[#181818] text-xs font-medium"
           >
-            Yapıştır
+            {t.paste}
           </button>
           <button
             type="button"
-            aria-label="Prompt Gönder"
+            aria-label={t.sendPromptAria}
             onClick={() => dispatchPrompt(true)}
             className="min-h-[44px] rounded-xl bg-[#E11D48] text-white text-xs font-semibold flex items-center justify-center gap-1"
           >
-            <PaperPlaneRight size={16} weight="fill" /> Gönder
+            <PaperPlaneRight size={16} weight="fill" /> {t.sendPrompt}
           </button>
         </div>
       </div>
 
       <div className="grid grid-cols-6 gap-1.5">
         <button type="button" onClick={() => send("input:hotkey", { keys: ["ctrl", "a"] })} className="min-h-[40px] rounded-lg bg-[#0C0C0D] border border-white/10 text-[11px]">Ctrl+A</button>
-        <button type="button" onClick={() => send("input:hotkey", { keys: ["ctrl", "c"] })} className="min-h-[40px] rounded-lg bg-[#0C0C0D] border border-white/10 text-[11px]">Kopyala</button>
-        <button type="button" onClick={() => send("input:hotkey", { keys: ["ctrl", "v"] })} className="min-h-[40px] rounded-lg bg-[#0C0C0D] border border-white/10 text-[11px]">Yapıştır</button>
-        <button type="button" onClick={() => send("input:hotkey", { keys: ["ctrl", "z"] })} className="min-h-[40px] rounded-lg bg-[#0C0C0D] border border-white/10 text-[11px]">Geri Al</button>
-        <button type="button" onClick={() => send("input:hotkey", { keys: ["win", "d"] })} className="min-h-[40px] rounded-lg bg-[#0C0C0D] border border-white/10 text-[11px]">Masaüstü</button>
-        <button type="button" onClick={() => send("tabs:close_popup")} className="min-h-[40px] rounded-lg bg-[#181818] text-[11px] flex items-center justify-center">
+        <button type="button" onClick={() => send("input:hotkey", { keys: ["ctrl", "c"] })} className="min-h-[40px] rounded-lg bg-[#0C0C0D] border border-white/10 text-[11px]">{t.copy}</button>
+        <button type="button" onClick={() => send("input:hotkey", { keys: ["ctrl", "v"] })} className="min-h-[40px] rounded-lg bg-[#0C0C0D] border border-white/10 text-[11px]">{t.paste}</button>
+        <button type="button" onClick={() => send("input:hotkey", { keys: ["ctrl", "z"] })} className="min-h-[40px] rounded-lg bg-[#0C0C0D] border border-white/10 text-[11px]">{t.undo}</button>
+        <button type="button" onClick={() => send("input:hotkey", { keys: ["win", "d"] })} className="min-h-[40px] rounded-lg bg-[#0C0C0D] border border-white/10 text-[11px]">{t.desktop}</button>
+        <button type="button" aria-label={t.closeAdTab} onClick={() => send("tabs:close_popup")} className="min-h-[40px] rounded-lg bg-[#181818] text-[11px] flex items-center justify-center">
           <Trash size={14} />
         </button>
       </div>
@@ -237,13 +241,13 @@ export function TrackpadView({
           }}
           className={`min-h-[44px] rounded-xl text-[11px] ${dragLock ? "bg-[#E11D48] text-white" : "bg-[#181818]"}`}
         >
-          Sürükle
+          {t.drag}
         </button>
       </div>
 
       <div className="grid grid-cols-4 gap-2">
         <button type="button" onClick={() => send("input:hotkey", { keys: ["enter"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs">Enter</button>
-        <button type="button" onClick={() => send("input:hotkey", { keys: ["backspace"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs">Sil</button>
+        <button type="button" onClick={() => send("input:hotkey", { keys: ["backspace"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs">{t.del}</button>
         <button type="button" onClick={() => send("input:hotkey", { keys: ["tab"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs">Tab</button>
         <button type="button" onClick={() => send("input:hotkey", { keys: ["escape"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs">Esc</button>
       </div>
@@ -263,14 +267,14 @@ export function TrackpadView({
               }}
               className="min-h-[44px] px-4 rounded-xl bg-[#181818] text-xs font-medium"
             >
-              Yenile
+              {t.refresh}
             </button>
             <button
               type="button"
               onClick={() => setLoupeUrl(null)}
               className="min-h-[44px] px-4 rounded-xl bg-[#E11D48] text-white text-xs font-medium"
             >
-              Kapat
+              {t.close}
             </button>
           </div>
         </div>

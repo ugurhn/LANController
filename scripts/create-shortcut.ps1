@@ -6,6 +6,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+$IsTR = ((Get-UICulture).TwoLetterISOLanguageName -eq "tr")
 $Target = Join-Path $RepoRoot ".venv\Scripts\pythonw.exe"
 if (-not (Test-Path $Target)) { $Target = "pythonw.exe" }
 $Icon = Join-Path $RepoRoot "assets\lancontroller.ico"
@@ -34,5 +35,6 @@ foreach ($Dest in $Destinations) {
     if (Test-Path $Icon) { $Shortcut.IconLocation = $Icon }
     $Shortcut.Description = "LANController - iPhone to Opera GX & Windows Remote"
     $Shortcut.Save()
-    Write-Host "Kisayol olusturuldu: $Dest"
+    $Prefix = if ($IsTR) { "Kisayol olusturuldu:" } else { "Shortcut created:" }
+    Write-Host "$Prefix $Dest"
 }

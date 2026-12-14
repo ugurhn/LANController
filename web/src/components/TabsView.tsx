@@ -1,16 +1,20 @@
 import { useState } from "react";
 import { Plus, ShieldCheck, SpeakerHigh, SpeakerSlash, X } from "@phosphor-icons/react";
+import { getDict, type Locale } from "../i18n";
 import type { BrowserTab } from "../types/protocol";
 
 export function TabsView({
   tabs,
   popupCount,
   send,
+  locale,
 }: {
   tabs: BrowserTab[];
   popupCount: number;
   send: (type: string, payload?: Record<string, unknown>) => void;
+  locale?: Locale;
 }) {
+  const t = getDict(locale);
   const [urlInput, setUrlInput] = useState("");
   const [guardOn, setGuardOn] = useState(false);
 
@@ -35,12 +39,12 @@ export function TabsView({
           onKeyDown={(e) => {
             if (e.key === "Enter") openUrl();
           }}
-          placeholder="URL aç veya film ara..."
+          placeholder={t.urlPlaceholder}
           className="flex-1 min-h-[46px] px-4 rounded-xl bg-[#0C0C0D] border border-white/10 text-sm"
         />
         <button
           type="button"
-          aria-label="Yeni Sekmede Aç"
+          aria-label={t.openNewTab}
           onClick={openUrl}
           className="min-w-[48px] min-h-[46px] rounded-xl bg-[#E11D48] text-white flex items-center justify-center"
         >
@@ -58,9 +62,9 @@ export function TabsView({
         }`}
       >
         <span className="flex items-center gap-2">
-          <ShieldCheck size={18} /> Yatak Modu Pop-up Koruması
+          <ShieldCheck size={18} /> {t.popupGuard}
         </span>
-        <span>{guardOn ? "AÇIK" : "KAPALI"}</span>
+        <span>{guardOn ? t.on : t.off}</span>
       </button>
 
       {popupCount > 0 && (
@@ -69,7 +73,7 @@ export function TabsView({
           onClick={() => send("tabs:close_popup")}
           className="min-h-[44px] rounded-xl bg-[#181818] border border-rose-500/40 text-rose-300 text-sm"
         >
-          Son Reklam Sekmesini Kapat ({popupCount})
+          {t.closeLastPopup} ({popupCount})
         </button>
       )}
 
@@ -91,7 +95,7 @@ export function TabsView({
             </button>
             <button
               type="button"
-              aria-label="Sekme Sesini Aç/Kapat"
+              aria-label={t.tabMute}
               onClick={() => send("tabs:mute", { tabId: tab.id })}
               className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center ${
                 tab.audible ? "text-rose-400 bg-rose-950/40" : "text-slate-400 bg-[#181818]"
@@ -101,7 +105,7 @@ export function TabsView({
             </button>
             <button
               type="button"
-              aria-label="Sekmeyi Kapat"
+              aria-label={t.tabClose}
               onClick={() => send("tabs:close", { tabId: tab.id })}
               className="min-w-[44px] min-h-[44px] rounded-xl bg-[#181818] text-slate-300 flex items-center justify-center"
             >

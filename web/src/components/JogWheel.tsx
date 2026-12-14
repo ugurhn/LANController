@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { getDict, type Locale } from "../i18n";
 
 export function computeJogDeltaSeconds(dxPx: number): number {
   const sign = Math.sign(dxPx);
@@ -6,14 +7,21 @@ export function computeJogDeltaSeconds(dxPx: number): number {
   return Number((sign * (mag * 0.08 + mag * mag * 0.004)).toFixed(1));
 }
 
-export function JogWheel({ onSeekDelta }: { onSeekDelta: (delta: number) => void }) {
+export function JogWheel({
+  onSeekDelta,
+  locale,
+}: {
+  onSeekDelta: (delta: number) => void;
+  locale?: Locale;
+}) {
+  const t = getDict(locale);
   const startX = useRef<number | null>(null);
   const [deltaPreview, setDeltaPreview] = useState(0);
 
   return (
     <div
       role="slider"
-      aria-label="Hassas Jog Sarma Çubuğu"
+      aria-label={t.jogLabel}
       aria-valuenow={deltaPreview}
       tabIndex={0}
       onPointerDown={(e) => {
@@ -46,7 +54,7 @@ export function JogWheel({ onSeekDelta }: { onSeekDelta: (delta: number) => void
         ))}
       </div>
       <span className="absolute text-xs font-medium tracking-wide text-slate-200 tabular-mono">
-        {deltaPreview === 0 ? "JOG SARMA (SÜRÜKLE)" : `${deltaPreview > 0 ? "+" : ""}${deltaPreview}s`}
+        {deltaPreview === 0 ? t.jogIdle : `${deltaPreview > 0 ? "+" : ""}${deltaPreview}s`}
       </span>
     </div>
   );

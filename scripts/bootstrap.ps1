@@ -1,8 +1,26 @@
 $ErrorActionPreference = "Stop"
-Write-Host "=== LANController Web Kurulum ===" -ForegroundColor Magenta
+$IsTR = ((Get-UICulture).TwoLetterISOLanguageName -eq "tr")
+
+$M = if ($IsTR) {
+    @{
+        Title = "=== LANController Web Kurulum ==="
+        AskDir = "Kurulum klasoru (Bos birakirsaniz"
+        Downloading = "GitHub uzerinden indiriliyor..."
+        Installed = "Dosyalar kuruldu"
+    }
+} else {
+    @{
+        Title = "=== LANController Web Installer ==="
+        AskDir = "Install directory (Leave empty for"
+        Downloading = "Downloading from GitHub..."
+        Installed = "Files extracted to"
+    }
+}
+
+Write-Host $M.Title -ForegroundColor Magenta
 
 $DefaultDir = Join-Path $env:LOCALAPPDATA "LANController"
-$InputDir = Read-Host "Kurulum klasoru (Bos birakirsaniz: $DefaultDir)"
+$InputDir = Read-Host "$($M.AskDir): $DefaultDir)"
 $TargetDir = if ([string]::IsNullOrWhiteSpace($InputDir)) { $DefaultDir } else { $InputDir.Trim('"') }
 
 if (-not (Test-Path $TargetDir)) {
@@ -12,7 +30,7 @@ if (-not (Test-Path $TargetDir)) {
 $TempZip = Join-Path $env:TEMP "lancontroller-main.zip"
 $TempExtract = Join-Path $env:TEMP "lancontroller-extract"
 
-Write-Host "GitHub uzerinden indiriliyor..." -ForegroundColor Cyan
+Write-Host $M.Downloading -ForegroundColor Cyan
 Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/ugurhn/LANController/archive/refs/heads/main.zip" -OutFile $TempZip
 
 if (Test-Path $TempExtract) { Remove-Item $TempExtract -Recurse -Force }
@@ -26,5 +44,5 @@ Get-ChildItem -Path $ExtractedRoot -Force | ForEach-Object {
 Remove-Item $TempZip -Force -ErrorAction SilentlyContinue
 Remove-Item $TempExtract -Recurse -Force -ErrorAction SilentlyContinue
 
-Write-Host "Dosyalar kuruldu: $TargetDir" -ForegroundColor Green
+Write-Host "$($M.Installed): $TargetDir" -ForegroundColor Green
 & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $TargetDir "scripts\install.ps1") -SkipDirPrompt

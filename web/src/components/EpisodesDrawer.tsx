@@ -1,4 +1,5 @@
 import { X } from "@phosphor-icons/react";
+import { getDict, type Locale } from "../i18n";
 import type { MediaState } from "../types/protocol";
 
 export function EpisodesDrawer({
@@ -6,22 +7,25 @@ export function EpisodesDrawer({
   media,
   onClose,
   send,
+  locale,
 }: {
   open: boolean;
   media: MediaState;
   onClose: () => void;
   send: (type: string, payload?: Record<string, unknown>) => void;
+  locale?: Locale;
 }) {
   if (!open) return null;
+  const t = getDict(locale);
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end">
       <div className="w-full max-h-[75vh] bg-[#0C0C0D] border-t border-white/10 rounded-t-3xl p-5 safe-bottom flex flex-col gap-4 overflow-y-auto">
         <div className="flex items-center justify-between">
-          <h3 className="text-base font-semibold text-slate-50">Bölümler & Kaynaklar</h3>
+          <h3 className="text-base font-semibold text-slate-50">{t.episodesSources}</h3>
           <button
             type="button"
-            aria-label="Kapat"
+            aria-label={t.close}
             onClick={onClose}
             className="min-w-[44px] min-h-[44px] rounded-full bg-[#181818] flex items-center justify-center"
           >
@@ -31,7 +35,7 @@ export function EpisodesDrawer({
 
         {media.sources.length > 0 && (
           <div className="flex flex-col gap-2">
-            <span className="text-xs uppercase tracking-wider text-slate-400">Kaynak / Dil</span>
+            <span className="text-xs uppercase tracking-wider text-slate-400">{t.sourcesHeading}</span>
             <div className="flex flex-wrap gap-2">
               {media.sources.map((src) => (
                 <button
@@ -54,7 +58,7 @@ export function EpisodesDrawer({
 
         {media.episodes.length > 0 && (
           <div className="flex flex-col gap-2">
-            <span className="text-xs uppercase tracking-wider text-slate-400">Bölümler</span>
+            <span className="text-xs uppercase tracking-wider text-slate-400">{t.episodesHeading}</span>
             <div className="grid grid-cols-2 gap-2">
               {media.episodes.map((ep) => (
                 <button

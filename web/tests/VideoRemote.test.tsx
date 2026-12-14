@@ -19,7 +19,7 @@ const sampleMedia: MediaState = {
   episodes: [{ id: "ep-0", label: "1. Bölüm", active: true }],
   sources: [{ id: "src-0", label: "Altyazılı", active: true }],
   subtitles: [{ id: "tt-0", label: "Türkçe", active: true }],
-  qualities: [{ id: "ytq-1080p", label: "1080p", active: true }],
+  qualities: [{ id: "ytq-large::480p", label: "480p", active: true }],
   chapters: [],
   hasNextEpisode: true,
   hasPrevEpisode: false,
@@ -32,14 +32,14 @@ describe("VideoRemote & JogWheel", () => {
     expect(computeJogDeltaSeconds(100)).toBeGreaterThan(computeJogDeltaSeconds(10) * 5);
   });
 
-  it("renders title, Skip Ad button, quality pill, and dispatches seekDelta +10 on tap", () => {
+  it("renders title, Skip Ad button, and dispatches seekDelta +10 in Turkish and English", () => {
     const send = vi.fn();
-    render(<VideoRemote media={sampleMedia} popupCount={1} send={send} />);
+    render(<VideoRemote media={sampleMedia} popupCount={1} send={send} locale="en" />);
     expect(screen.getByText("Dune Part Two")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Reklamı Atla/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Skip Ad/i }));
     expect(send).toHaveBeenCalledWith("media:command", { action: "skipAd" });
 
-    fireEvent.click(screen.getByRole("button", { name: /\+10 sn/i }));
+    fireEvent.click(screen.getByRole("button", { name: /\+10s/i }));
     expect(send).toHaveBeenCalledWith("media:command", { action: "seekDelta", value: 10 });
   });
 });

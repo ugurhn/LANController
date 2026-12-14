@@ -12,6 +12,7 @@ describe("TrackpadView, TabsView and SystemView", () => {
         token="tok"
         windows={[{ hwnd: 42, title: "Antigravity", active: true, process: "Antigravity" }]}
         send={send}
+        locale="tr"
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: /Hassas/i }));
@@ -30,9 +31,15 @@ describe("TrackpadView, TabsView and SystemView", () => {
     });
   });
 
+  it("renders English UI cleanly when locale is en", () => {
+    const send = vi.fn();
+    render(<TrackpadView token="tok" windows={[]} send={send} locale="en" />);
+    expect(screen.getByPlaceholderText(/Voice dictate or type a prompt/i)).toBeInTheDocument();
+  });
+
   it("does not fire left click after two-finger interaction on trackpad", () => {
     const send = vi.fn();
-    render(<TrackpadView token="tok" windows={[]} send={send} />);
+    render(<TrackpadView token="tok" windows={[]} send={send} locale="en" />);
     const pad = screen.getByText(/TRACKPAD/i).parentElement!;
     pad.setPointerCapture = vi.fn();
     fireEvent.pointerDown(pad, { pointerId: 1, clientX: 50, clientY: 50 });
@@ -59,6 +66,7 @@ describe("TrackpadView, TabsView and SystemView", () => {
         ]}
         popupCount={0}
         send={send}
+        locale="en"
       />,
     );
     fireEvent.click(screen.getByText("YouTube"));
@@ -73,9 +81,10 @@ describe("TrackpadView, TabsView and SystemView", () => {
         sleepTimer={{ active: false, remainingSeconds: 0, action: "monitor_off" }}
         windows={[]}
         send={send}
+        locale="en"
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: /30 dk/i }));
+    fireEvent.click(screen.getByRole("button", { name: /30 m/i }));
     expect(send).toHaveBeenCalledWith("sleep_timer:start", { seconds: 1800, action: "monitor_off" });
   });
 });

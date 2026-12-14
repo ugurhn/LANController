@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Desktop, Lock, MoonStars, SpeakerHigh, SpeakerSlash, Timer } from "@phosphor-icons/react";
+import { getDict, type Locale } from "../i18n";
 import type { AudioState, SleepTimerState, WindowInfo } from "../types/protocol";
 import { formatTime } from "./formatTime";
 
@@ -8,12 +9,15 @@ export function SystemView({
   sleepTimer,
   windows,
   send,
+  locale,
 }: {
   audio: AudioState;
   sleepTimer: SleepTimerState;
   windows: WindowInfo[];
   send: (type: string, payload?: Record<string, unknown>) => void;
+  locale?: Locale;
 }) {
+  const t = getDict(locale);
   const [timerAction, setTimerAction] = useState<"monitor_off" | "lock" | "sleep">("monitor_off");
 
   useEffect(() => {
@@ -35,7 +39,7 @@ export function SystemView({
             ) : (
               <SpeakerHigh size={18} />
             )}
-            Ana Ses
+            {t.masterVolume}
           </button>
           <span className="text-xs text-slate-400 tabular-mono">{Math.round(audio.masterVolume * 100)}%</span>
         </div>
@@ -93,7 +97,7 @@ export function SystemView({
       <div className="rounded-3xl bg-[#0C0C0D] border border-white/10 p-4 flex flex-col gap-3">
         <div className="flex items-center justify-between">
           <span className="text-sm font-semibold flex items-center gap-2">
-            <Timer size={18} /> Uyku Zamanlayıcı
+            <Timer size={18} /> {t.sleepTimer}
           </span>
           {sleepTimer.active && (
             <span className="text-xs text-rose-400 tabular-mono">{formatTime(sleepTimer.remainingSeconds)}</span>
@@ -102,9 +106,9 @@ export function SystemView({
         <div className="grid grid-cols-3 gap-2">
           {(
             [
-              ["monitor_off", "Ekran Kapat"],
-              ["lock", "Kilitle"],
-              ["sleep", "PC Uyut"],
+              ["monitor_off", t.monitorOff],
+              ["lock", t.lock],
+              ["sleep", t.sleep],
             ] as const
           ).map(([act, label]) => (
             <button
@@ -127,7 +131,7 @@ export function SystemView({
               onClick={() => send("sleep_timer:start", { seconds: mins * 60, action: timerAction })}
               className="min-h-[44px] rounded-xl bg-[#181818] text-xs font-medium"
             >
-              {mins} dk
+              {mins} {t.minsSuffix}
             </button>
           ))}
         </div>
@@ -137,7 +141,7 @@ export function SystemView({
             onClick={() => send("sleep_timer:cancel")}
             className="min-h-[44px] rounded-xl bg-rose-950/60 text-rose-300 text-xs"
           >
-            Zamanlayıcıyı İptal Et
+            {t.cancelTimer}
           </button>
         )}
       </div>
@@ -148,21 +152,21 @@ export function SystemView({
           onClick={() => send("system:power", { action: "monitor_off" })}
           className="min-h-[48px] rounded-2xl bg-[#0C0C0D] border border-white/10 text-xs flex flex-col items-center justify-center gap-1"
         >
-          <Desktop size={18} /> Ekranı Kapat
+          <Desktop size={18} /> {t.screenOffBtn}
         </button>
         <button
           type="button"
           onClick={() => send("system:power", { action: "lock" })}
           className="min-h-[48px] rounded-2xl bg-[#0C0C0D] border border-white/10 text-xs flex flex-col items-center justify-center gap-1"
         >
-          <Lock size={18} /> Kilitle
+          <Lock size={18} /> {t.lockBtn}
         </button>
         <button
           type="button"
           onClick={() => send("system:power", { action: "sleep" })}
           className="min-h-[48px] rounded-2xl bg-[#0C0C0D] border border-white/10 text-xs flex flex-col items-center justify-center gap-1"
         >
-          <MoonStars size={18} /> Uyku
+          <MoonStars size={18} /> {t.sleepBtn}
         </button>
       </div>
 
@@ -171,12 +175,12 @@ export function SystemView({
         onClick={() => send("system:teleport_monitor")}
         className="min-h-[44px] rounded-xl bg-[#181818] text-xs font-medium"
       >
-        İmleci Diğer Monitöre Işınla
+        {t.teleportMonitor}
       </button>
 
       {windows.length > 0 && (
         <div className="rounded-3xl bg-[#0C0C0D] border border-white/10 p-4 flex flex-col gap-2">
-          <span className="text-xs uppercase tracking-wider text-slate-400">Açık Pencereler</span>
+          <span className="text-xs uppercase tracking-wider text-slate-400">{t.openWindows}</span>
           {windows.slice(0, 8).map((w) => (
             <button
               key={w.hwnd}
