@@ -19,25 +19,39 @@ def create_tray_icon_image() -> Image.Image:
     return img
 
 
-def open_pairing_qr_page(cfg: ServerConfig) -> None:
+def render_pairing_html(cfg: ServerConfig, extension_connected: bool | None = None) -> str:
     lang = detect_lang()
     ip = get_lan_ip()
     url = build_pairing_url(ip, cfg.port, cfg.device_token)
     b64 = base64.b64encode(generate_qr_png_bytes(url)).decode("ascii")
-    html = f"""<!doctype html>
+    status_line = ""
+    if extension_connected is not None:
+        ext_txt = (
+            ("Opera GX eklentisi bağlı" if lang == "tr" else "Opera GX extension connected")
+            if extension_connected
+            else ("Opera GX eklentisi henüz bağlı değil" if lang == "tr" else "Opera GX extension not connected yet")
+        )
+        color = "#22c55e" if extension_connected else "#fb7185"
+        status_line = f'<p style="color:{color};font-size:13px;margin:0">{ext_txt}</p>'
+
+    return f"""<!doctype html>
 <html lang="{lang}"><head><meta charset="utf-8"><title>LANController QR Pair</title>
-<style>body{{background:#000;color:#f8fafc;font-family:Inter,system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0;gap:14px}}
+<style>body{{background:#000;color:#f8fafc;font-family:Inter,system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0;gap:14px;text-align:center;padding:24px}}
 img{{background:#fff;padding:16px;border-radius:16px;width:260px;height:260px}}
 .pin{{font-family:monospace;font-size:36px;font-weight:700;letter-spacing:8px;background:#181818;padding:12px 24px;border-radius:14px;color:#e11d48}}
 code{{background:#181818;padding:10px 14px;border-radius:10px;color:#94a3b8;font-size:13px}}</style></head>
 <body><h2>{tr_text("qr_title", lang)}</h2>
+{status_line}
 <img src="data:image/png;base64,{b64}" alt="QR Pairing Code"/>
 <div class="pin">{cfg.device_token}</div>
 <code>http://{ip}:{cfg.port}</code>
 <p>{tr_text("qr_hint", lang)}</p>
 </body></html>"""
+
+
+def open_pairing_qr_page(cfg: ServerConfig) -> None:
     out = Path(tempfile.gettempdir()) / "lancontroller-pair.html"
-    out.write_text(html, encoding="utf-8")
+    out.write_text(render_pairing_html(cfg), encoding="utf-8")
     webbrowser.open(out.as_uri())
 
 

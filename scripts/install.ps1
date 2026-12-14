@@ -16,8 +16,11 @@ $M = if ($IsTR) {
         AskDir = "[1/6] Nereye kurulsun? (Bos birakirsaniz"
         Copying = "Dosyalar hedef klasore kopyalaniyor"
         NoPython = "HATA: Python 3.12+ bulunamadi. Lutfen python.org uzerinden yukleyin."
+        StopOld = "[0/6] Eski LANController surecleri kapatiliyor..."
         VenvCreate = "[2/6] Python sanal ortami (.venv) olusturuluyor..."
         PipInstall = "[2/6] Python bagimliliklari yukleniyor..."
+        PipFail = "HATA: Python paketleri yuklenemedi. Internet baglantisini veya requirements.txt'yi kontrol edin."
+        LaunchFail = "UYARI: Sunucu yanit vermedi. Detay: %APPDATA%\LANController\server.log"
         BuildExt = "[3/6] Opera GX eklentisi derleniyor..."
         BuildWeb = "[3/6] iPhone PWA arayuzu derleniyor..."
         NoNpm = "[3/6] UYARI: Node.js/npm bulunamadi; extension/dist ve server/static derlenemedi."
@@ -50,8 +53,11 @@ $M = if ($IsTR) {
         AskDir = "[1/6] Install location? (Leave empty for"
         Copying = "Copying files to target directory"
         NoPython = "ERROR: Python 3.12+ not found. Please install it from python.org."
+        StopOld = "[0/6] Stopping any running LANController instance..."
         VenvCreate = "[2/6] Creating Python virtual environment (.venv)..."
         PipInstall = "[2/6] Installing Python dependencies..."
+        PipFail = "ERROR: Failed to install Python dependencies. Check network and retry."
+        LaunchFail = "WARNING: Server did not respond on port 8765. Check %APPDATA%\LANController\server.log"
         BuildExt = "[3/6] Building Opera GX extension..."
         BuildWeb = "[3/6] Building iPhone PWA interface..."
         NoNpm = "[3/6] WARNING: Node.js/npm not found; skipped building extension/dist and server/static."
@@ -93,6 +99,10 @@ if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Adm
 }
 
 Write-Host $M.Title -ForegroundColor Magenta
+Write-Host $M.StopOld -ForegroundColor Cyan
+Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match "^python" -and $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine -like "*server.main*" } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
 $InDownloadsOrTemp = ($RepoRoot -match "\\Downloads\\|\\Temp\\")
 $SuggestedDir = if ($InDownloadsOrTemp) { Join-Path $env:LOCALAPPDATA "LANController" } else { $RepoRoot }
@@ -121,13 +131,34 @@ if (-not (Get-Command python -ErrorAction SilentlyContinue)) {
     exit 1
 }
 
-$VenvPy = Join-Path $InstallDir ".venv\Scripts\python.exe"
-if (-not (Test-Path $VenvPy)) {
-    Write-Host $M.VenvCreate
-    python -m venv (Join-Path $InstallDir ".venv")
+$VenvDir = Join-Path $InstallDir ".venv"
+$VenvPy = Join-Path $VenvDir "Scripts\python.exe"
+$VenvHealthy = $false
+if (Test-Path $VenvPy) {
+    & $VenvPy -c "import uvicorn, fastapi, pystray, pycaw, mss" 2>$null
+    if ($LASTEXITCODE -eq 0) { $VenvHealthy = $true }
 }
-Write-Host $M.PipInstall
-& $VenvPy -m pip install -q -r (Join-Path $InstallDir "server\requirements.txt")
+
+if (-not $VenvHealthy) {
+    if (Test-Path $VenvDir) {
+        Remove-Item $VenvDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host $M.VenvCreate
+    python -m venv $VenvDir
+    Write-Host $M.PipInstall
+    & $VenvPy -m pip install -r (Join-Path $InstallDir "server\requirements.txt")
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host $M.PipFail -ForegroundColor Red
+        Read-Host $M.PressEnter | Out-Null
+        exit 1
+    }
+    & $VenvPy -c "import uvicorn, fastapi, pystray, pycaw, mss"
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host $M.PipFail -ForegroundColor Red
+        Read-Host $M.PressEnter | Out-Null
+        exit 1
+    }
+}
 
 if (Get-Command npm -ErrorAction SilentlyContinue) {
     if ($ForceRebuild -or -not (Test-Path (Join-Path $InstallDir "extension\dist\manifest.json"))) {
@@ -247,6 +278,17 @@ if (-not $NoPrompt) {
     $startNow = Read-Host $M.AskLaunch
     if ($startNow -match "^[eEyY]") {
         Start-Process -FilePath (Join-Path $InstallDir ".venv\Scripts\pythonw.exe") -ArgumentList "-m server.main --qr" -WorkingDirectory $InstallDir
+        $started = $false
+        for ($i = 0; $i -lt 12; $i++) {
+            Start-Sleep -Milliseconds 350
+            try {
+                $r = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:8765/api/health" -TimeoutSec 1
+                if ($r.StatusCode -eq 200) { $started = $true; break }
+            } catch {}
+        }
+        if (-not $started) {
+            Write-Host $M.LaunchFail -ForegroundColor Red
+        }
     }
     Read-Host $M.PressEnter | Out-Null
 }

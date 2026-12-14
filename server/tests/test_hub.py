@@ -44,6 +44,17 @@ def test_pin_check_cookie_and_dynamic_manifest_start_url():
         assert snap["type"] == "state:snapshot"
 
 
+def test_loopback_pair_page_displays_pin_and_qr():
+    cfg = ServerConfig(device_token="654321", extension_secret="secret-ext")
+    app = create_app(cfg)
+    client = TestClient(app)
+
+    res = client.get("/pair")
+    assert res.status_code == 200
+    assert "654321" in res.text
+    assert "data:image/png;base64," in res.text
+
+
 def test_client_requires_valid_token():
     cfg = ServerConfig(device_token="secret-phone", extension_secret="secret-ext")
     app = create_app(cfg)

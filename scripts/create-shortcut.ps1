@@ -25,7 +25,7 @@ $Shell = New-Object -ComObject WScript.Shell
 foreach ($Dest in $Destinations) {
     $Shortcut = $Shell.CreateShortcut($Dest)
     $Shortcut.TargetPath = $Target
-    $Shortcut.Arguments = "-m server.main"
+    $Shortcut.Arguments = "-m server.main --qr"
     $Shortcut.WorkingDirectory = $RepoRoot
     if (Test-Path $Icon) { $Shortcut.IconLocation = $Icon }
     $Shortcut.Description = "LANController - iPhone to Opera GX & Windows Remote"
@@ -41,7 +41,7 @@ if ($StartMenu) {
     $AppLink = Join-Path $ProgramsDir "LANController.lnk"
     $Sc = $Shell.CreateShortcut($AppLink)
     $Sc.TargetPath = $Target
-    $Sc.Arguments = "-m server.main"
+    $Sc.Arguments = "-m server.main --qr"
     $Sc.WorkingDirectory = $RepoRoot
     if (Test-Path $Icon) { $Sc.IconLocation = $Icon }
     $Sc.Description = "LANController - iPhone to Opera GX & Windows Remote"

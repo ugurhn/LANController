@@ -70,6 +70,15 @@ def create_app(
         url = build_pairing_url(get_lan_ip(), cfg.port, cfg.device_token)
         return Response(content=generate_qr_png_bytes(url), media_type="image/png")
 
+    @app.get("/pair")
+    async def pair_page(request: Request):
+        client_host = request.client.host if request.client else ""
+        if client_host not in ("127.0.0.1", "::1", "testclient"):
+            raise HTTPException(status_code=403, detail="Loopback only")
+        from server.tray import render_pairing_html
+
+        return HTMLResponse(render_pairing_html(cfg, extension_connected=hub.state.extension_connected))
+
     @app.get("/api/loupe")
     async def loupe(request: Request, token: str = Query("")):
         effective = token or request.cookies.get(COOKIE_NAME, "")
