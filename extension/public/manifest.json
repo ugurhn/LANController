@@ -1,0 +1,35 @@
+{
+  "manifest_version": 3,
+  "name": "LANController Opera GX Bridge",
+  "version": "1.0.0",
+  "description": "Deep media, cross-origin iframe, episode, and tab controller bridge for LANController.",
+  "permissions": ["tabs", "scripting", "storage", "alarms", "activeTab"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["frame_sensor.js"],
+      "all_frames": true,
+      "match_about_blank": true,
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": ["page_bridge.js"],
+      "all_frames": true,
+      "match_about_blank": true,
+      "world": "MAIN",
+      "run_at": "document_idle"
+    },
+    {
+      "matches": ["<all_urls>"],
+      "js": ["top_intelligence.js"],
+      "all_frames": false,
+      "run_at": "document_idle"
+    }
+  ]
+}
