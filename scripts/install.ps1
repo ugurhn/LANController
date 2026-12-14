@@ -5,7 +5,7 @@
     [switch]$ForceRebuild
 )
 
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Continue"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $IsTR = ((Get-UICulture).TwoLetterISOLanguageName -eq "tr")
 
@@ -103,6 +103,7 @@ Write-Host $M.StopOld -ForegroundColor Cyan
 Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -match "^python" -and $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine -like "*server.main*" } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+Start-Sleep -Milliseconds 600
 
 $InDownloadsOrTemp = ($RepoRoot -match "\\Downloads\\|\\Temp\\")
 $SuggestedDir = if ($InDownloadsOrTemp) { Join-Path $env:LOCALAPPDATA "LANController" } else { $RepoRoot }
@@ -135,7 +136,7 @@ $VenvDir = Join-Path $InstallDir ".venv"
 $VenvPy = Join-Path $VenvDir "Scripts\python.exe"
 $VenvHealthy = $false
 if (Test-Path $VenvPy) {
-    & $VenvPy -c "import uvicorn, fastapi, pystray, pycaw, mss" 2>$null
+    $null = & $VenvPy -c "import uvicorn, fastapi, pystray, pycaw, mss" 2>&1
     if ($LASTEXITCODE -eq 0) { $VenvHealthy = $true }
 }
 
@@ -145,6 +146,11 @@ if (-not $VenvHealthy) {
     }
     Write-Host $M.VenvCreate
     python -m venv $VenvDir
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host $M.PipFail -ForegroundColor Red
+        Read-Host $M.PressEnter | Out-Null
+        exit 1
+    }
     Write-Host $M.PipInstall
     & $VenvPy -m pip install -r (Join-Path $InstallDir "server\requirements.txt")
     if ($LASTEXITCODE -ne 0) {
