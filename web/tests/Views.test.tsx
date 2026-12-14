@@ -3,6 +3,8 @@ import { render, screen, fireEvent } from "@testing-library/react";
 import { TabsView } from "../src/components/TabsView";
 import { SystemView } from "../src/components/SystemView";
 import { TrackpadView } from "../src/components/TrackpadView";
+import { ScreenView } from "../src/components/ScreenView";
+import { SettingsModal } from "../src/components/SettingsModal";
 
 describe("TrackpadView, TabsView and SystemView", () => {
   it("toggles Sniper precision mode, selects target window, and sends multiline prompt", () => {
@@ -49,7 +51,7 @@ describe("TrackpadView, TabsView and SystemView", () => {
     expect(send).not.toHaveBeenCalledWith("input:mouse_click", expect.anything());
   });
 
-  it("switches and opens Opera tabs", () => {
+  it("switches and opens Opera tabs and toggles Opera/Desktop visibility sections", () => {
     const send = vi.fn();
     render(
       <TabsView
@@ -64,13 +66,47 @@ describe("TrackpadView, TabsView and SystemView", () => {
             isPopupCandidate: false,
           },
         ]}
+        windows={[{ hwnd: 99, title: "Antigravity Workspace", active: true, process: "Antigravity" }]}
         popupCount={0}
+        showOperaTabs={true}
+        showDesktopWindows={true}
+        onToggleShowOpera={vi.fn()}
+        onToggleShowDesktop={vi.fn()}
         send={send}
         locale="en"
       />,
     );
     fireEvent.click(screen.getByText("YouTube"));
     expect(send).toHaveBeenCalledWith("tabs:switch", { tabId: 7 });
+    fireEvent.click(screen.getByText("Antigravity Workspace"));
+    expect(send).toHaveBeenCalledWith("system:window_focus", { hwnd: 99 });
+  });
+
+  it("renders SettingsModal and adjusts trackpad sensitivity", () => {
+    const onSens = vi.fn();
+    render(
+      <SettingsModal
+        open={true}
+        onClose={vi.fn()}
+        sensitivity={1.8}
+        onChangeSensitivity={onSens}
+        showOperaTabs={true}
+        showDesktopWindows={true}
+        onToggleShowOpera={vi.fn()}
+        onToggleShowDesktop={vi.fn()}
+        locale="en"
+        onToggleLocale={vi.fn()}
+      />,
+    );
+    const slider = screen.getByLabelText(/Trackpad Sensitivity/i);
+    fireEvent.change(slider, { target: { value: "2.8" } });
+    expect(onSens).toHaveBeenCalledWith(2.8);
+  });
+
+  it("renders ScreenView remote screen controls", () => {
+    const send = vi.fn();
+    render(<ScreenView token="tok" send={send} locale="en" />);
+    expect(screen.getByText(/Live Screen/i)).toBeInTheDocument();
   });
 
   it("triggers sleep timer start", () => {

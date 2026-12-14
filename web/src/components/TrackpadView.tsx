@@ -18,12 +18,14 @@ export function TrackpadView({
   token,
   windows,
   clipboardText,
+  sensitivity = 2.0,
   send,
   locale,
 }: {
   token: string;
   windows: WindowInfo[];
   clipboardText?: string;
+  sensitivity?: number;
   send: (type: string, payload?: Record<string, unknown>) => void;
   locale?: Locale;
 }) {
@@ -126,7 +128,7 @@ export function TrackpadView({
             return;
           }
 
-          const mult = sniper ? 0.35 : 1.55;
+          const mult = sniper ? Math.max(0.25, sensitivity * 0.25) : sensitivity;
           pendingMove.current.dx += rawDx * mult;
           pendingMove.current.dy += rawDy * mult;
           if (!rafId.current) rafId.current = requestAnimationFrame(flushMove);

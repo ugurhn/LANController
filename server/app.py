@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -26,6 +27,7 @@ def create_app(
     config: ServerConfig | None = None,
     system_handler: ActionDispatcher | None = None,
     loupe_provider: Callable[[], bytes | None] | None = None,
+    screen_provider: Callable[[int, int, int], dict[str, Any] | None] | None = None,
     static_dir: Path | None = None,
     startup_hook: Callable[[FastAPI], Awaitable[None]] | None = None,
 ) -> FastAPI:
@@ -104,6 +106,49 @@ def create_app(
                 await hub.handle_client_message(msg)
         except WebSocketDisconnect:
             hub.unregister_client(ws)
+
+    @app.websocket("/ws/screen")
+    async def ws_screen(
+        ws: WebSocket,
+        token: str = Query(""),
+        monitor: int = Query(0),
+        max_width: int = Query(960),
+        quality: int = Query(60),
+    ):
+        effective = token or ws.cookies.get(COOKIE_NAME, "")
+        if effective != cfg.device_token:
+            await ws.close(code=4403)
+            return
+        await ws.accept()
+        if not screen_provider:
+            await ws.close(code=1011)
+            return
+
+        cur_mon = monitor
+        cur_w = max_width
+        cur_q = quality
+        try:
+            while True:
+                frame = await asyncio.to_thread(screen_provider, cur_mon, cur_w, cur_q)
+                if not frame:
+                    await asyncio.sleep(0.2)
+                    continue
+                await ws.send_json({
+                    "type": "screen:meta",
+                    "monitors": frame["monitors"],
+                    "monitor": frame["monitor"],
+                })
+                await ws.send_bytes(frame["jpeg"])
+                ack = await ws.receive_json()
+                if "monitor" in ack:
+                    cur_mon = int(ack["monitor"])
+                if "maxWidth" in ack:
+                    cur_w = int(ack["maxWidth"])
+                if "quality" in ack:
+                    cur_q = int(ack["quality"])
+                await asyncio.sleep(0.05)
+        except WebSocketDisconnect:
+            pass
 
     @app.websocket("/ws/extension")
     async def ws_extension(ws: WebSocket, secret: str = Query("")):

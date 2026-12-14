@@ -283,9 +283,9 @@ button{background:#e11d48;color:#fff;border:none;padding:10px 16px;border-radius
 if (-not $NoPrompt) {
     $startNow = Read-Host $M.AskLaunch
     if ($startNow -match "^[eEyY]") {
-        Start-Process -FilePath (Join-Path $InstallDir ".venv\Scripts\pythonw.exe") -ArgumentList "-m server.main --qr" -WorkingDirectory $InstallDir
+        Start-Process -FilePath (Join-Path $InstallDir ".venv\Scripts\pythonw.exe") -ArgumentList "-m server.main" -WorkingDirectory $InstallDir
         $started = $false
-        for ($i = 0; $i -lt 12; $i++) {
+        for ($i = 0; $i -lt 15; $i++) {
             Start-Sleep -Milliseconds 350
             try {
                 $r = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:8765/api/health" -TimeoutSec 1
@@ -294,6 +294,8 @@ if (-not $NoPrompt) {
         }
         if (-not $started) {
             Write-Host $M.LaunchFail -ForegroundColor Red
+        } else {
+            Start-Process "http://127.0.0.1:8765/pair"
         }
     }
     Read-Host $M.PressEnter | Out-Null

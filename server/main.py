@@ -52,6 +52,7 @@ def run_server(open_qr: bool = False) -> None:
         from server.loupe import capture_cursor_loupe
         from server.pairing import build_pairing_url, get_lan_ip
         from server.scheduler import SleepTimerScheduler
+        from server.screen_stream import capture_monitor_frame
         from server.smtc import read_smtc_state
         from server.tray import start_tray
         from server.win32_input import Win32Controller, get_clipboard_text, set_clipboard_text
@@ -88,6 +89,15 @@ def run_server(open_qr: bool = False) -> None:
                 win32.move_mouse(int(payload.get("dx", 0)), int(payload.get("dy", 0)))
             elif msg_type == "input:mouse_click":
                 win32.click(str(payload.get("button", "left")), bool(payload.get("double", False)))
+            elif msg_type == "input:mouse_abs_move":
+                win32.move_abs(int(payload.get("x", 0)), int(payload.get("y", 0)))
+            elif msg_type == "input:mouse_click_at":
+                win32.click_at(
+                    int(payload.get("x", 0)),
+                    int(payload.get("y", 0)),
+                    str(payload.get("button", "left")),
+                    bool(payload.get("double", False)),
+                )
             elif msg_type == "input:mouse_down":
                 win32.mouse_down(str(payload.get("button", "left")))
             elif msg_type == "input:mouse_up":
@@ -161,9 +171,14 @@ def run_server(open_qr: bool = False) -> None:
             x, y = win32.get_cursor_pos()
             return capture_cursor_loupe(x, y, size=300)
 
+        def screen_provider(monitor_idx: int, max_width: int, quality: int):
+            return capture_monitor_frame(monitor_idx=monitor_idx, max_width=max_width, quality=quality)
+
         async def on_startup(target_app: FastAPI) -> None:
             hub = target_app.state.hub
             hub.state.audio = await asyncio.to_thread(audio.get_state)
+            if open_qr:
+                threading.Timer(0.2, lambda: webbrowser.open(f"http://127.0.0.1:{cfg.port}/pair")).start()
 
             async def smtc_poller():
                 last_dump: dict | None = None
@@ -185,6 +200,7 @@ def run_server(open_qr: bool = False) -> None:
             cfg,
             system_handler=handle_system_action,
             loupe_provider=loupe_provider,
+            screen_provider=screen_provider,
             startup_hook=on_startup,
         )
         app_ref["app"] = app
@@ -200,8 +216,6 @@ def run_server(open_qr: bool = False) -> None:
 
         tray_icon = start_tray(cfg, on_quit=lambda: setattr(server, "should_exit", True))
         threading.Thread(target=tray_icon.run, daemon=True).start()
-        if open_qr:
-            threading.Timer(0.6, lambda: webbrowser.open(f"http://127.0.0.1:{cfg.port}/pair")).start()
         server.run()
     except Exception as exc:
         err_text = traceback.format_exc()

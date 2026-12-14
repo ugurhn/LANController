@@ -207,9 +207,28 @@ def build_unicode_inputs(text: str) -> list[INPUT]:
     return events
 
 
+def _enable_dpi_awareness() -> None:
+    try:
+        # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (-4) ensures mss & SetCursorPos match 1:1
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
 class Win32Controller:
     def __init__(self, sender: Callable[[list[INPUT]], None] | None = None) -> None:
+        _enable_dpi_awareness()
         self._send = sender or _default_send_inputs
+
+    def move_abs(self, x: int, y: int) -> None:
+        ctypes.windll.user32.SetCursorPos(int(x), int(y))
+
+    def click_at(self, x: int, y: int, button: str = "left", double: bool = False) -> None:
+        self.move_abs(x, y)
+        self.click(button=button, double=double)
 
     def move_mouse(self, dx: int, dy: int) -> None:
         if dx == 0 and dy == 0:

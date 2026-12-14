@@ -41,10 +41,24 @@ function isVisible(el: HTMLElement | null): boolean {
   return r.width > 0 && r.height > 0;
 }
 
+function closeYouTubeMenuSafely(): void {
+  const menu = document.querySelector<HTMLElement>(".ytp-settings-menu");
+  if (menu && menu.style.display !== "none") {
+    const gear = document.querySelector<HTMLElement>(".ytp-settings-button");
+    if (gear && gear.getAttribute("aria-expanded") === "true") {
+      gear.click();
+    } else {
+      document.getElementById("movie_player")?.click();
+    }
+  }
+}
+
 function selectYouTubeQualityViaMenu(label: string): void {
   const gear = document.querySelector<HTMLElement>(".ytp-settings-button");
   if (!gear) return;
-  gear.click();
+  if (gear.getAttribute("aria-expanded") !== "true") {
+    gear.click();
+  }
   setTimeout(() => {
     const items = Array.from(document.querySelectorAll<HTMLElement>(".ytp-settings-menu .ytp-menuitem"));
     const qualityRow = items.find((item) => {
@@ -52,7 +66,7 @@ function selectYouTubeQualityViaMenu(label: string): void {
       return /\d{3,4}p|Auto|Otomatik/i.test(content);
     });
     if (!qualityRow) {
-      gear.click();
+      closeYouTubeMenuSafely();
       return;
     }
     qualityRow.click();
@@ -68,10 +82,10 @@ function selectYouTubeQualityViaMenu(label: string): void {
       if (match) {
         match.click();
       } else {
-        gear.click();
+        closeYouTubeMenuSafely();
       }
-    }, 80);
-  }, 60);
+    }, 100);
+  }, 80);
 }
 
 function collectYouTubeSubtitles(ytPlayer: YTMoviePlayer) {
@@ -215,15 +229,21 @@ window.addEventListener("message", (ev) => {
       const { level, label } = resolveYouTubeQualityTarget(value);
       const ytPlayer = document.getElementById("movie_player") as YTMoviePlayer | null;
       if (ytPlayer) {
-        ytPlayer.setPlaybackQualityRange?.(level, level);
-        ytPlayer.setPlaybackQuality?.(level);
-        setTimeout(() => {
-          const activeNow = ytPlayer.getPlaybackQuality?.();
-          if (level !== "auto" && activeNow !== level) {
-            selectYouTubeQualityViaMenu(label);
-          }
-          setTimeout(pushSnapshot, 220);
-        }, 120);
+        if (typeof ytPlayer.setPlaybackQualityRange === "function") {
+          ytPlayer.setPlaybackQualityRange(level, level);
+          ytPlayer.setPlaybackQuality?.(level);
+          setTimeout(() => {
+            const activeLevel = ytPlayer.getPlaybackQuality?.();
+            const activeLabel = ytPlayer.getPlaybackQualityLabel?.();
+            if (level !== "auto" && activeLevel !== level && activeLabel !== label) {
+              selectYouTubeQualityViaMenu(label);
+            }
+            setTimeout(pushSnapshot, 250);
+          }, 650);
+        } else {
+          selectYouTubeQualityViaMenu(label);
+          setTimeout(pushSnapshot, 350);
+        }
       }
     }
   }
