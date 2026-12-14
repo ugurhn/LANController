@@ -1,7 +1,7 @@
 import { useState } from "react";
-import { Browsers, Cursor, FilmSlate, GearSix, Monitor, SlidersHorizontal } from "@phosphor-icons/react";
+import { Browsers, Cursor, FilmSlate, GearSix, Monitor, ShieldCheck, SlidersHorizontal } from "@phosphor-icons/react";
 import { getActiveLocale, getDict, LANG_STORAGE_KEY, type Locale } from "./i18n";
-import { useControllerSocket } from "./hooks/useControllerSocket";
+import { getDeviceName, getOrCreateDeviceId, useControllerSocket } from "./hooks/useControllerSocket";
 import { VideoRemote } from "./components/VideoRemote";
 import { TrackpadView } from "./components/TrackpadView";
 import { ScreenView } from "./components/ScreenView";
@@ -23,7 +23,22 @@ function readBoolPref(key: string, fallback: boolean): boolean {
 }
 
 export function App() {
-  const { token, authError, updateToken, connected, state, windows, clipboardText, send } = useControllerSocket();
+  const {
+    token,
+    deviceId,
+    deviceSecret,
+    authError,
+    approvalPending,
+    approvalDenied,
+    rateLimited,
+    updateToken,
+    cancelApproval,
+    connected,
+    state,
+    windows,
+    clipboardText,
+    send,
+  } = useControllerSocket();
   const [tab, setTab] = useState<TabKey>("video");
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState("");
@@ -63,26 +78,46 @@ export function App() {
     });
   };
 
-  const submitPin = async (candidate: string) => {
+  const submitPin = (candidate: string) => {
     const clean = candidate.replace(/\D/g, "").slice(0, 6);
     if (clean.length !== 6) {
       setPinError(t.authNeedSix);
       return;
     }
-    try {
-      const res = await fetch(`/api/auth/check?pin=${encodeURIComponent(clean)}`);
-      if (!res.ok) {
-        setPinError(t.authWrongPin);
-        return;
-      }
-      setPinError("");
-      updateToken(clean);
-    } catch {
-      updateToken(clean);
-    }
+    setPinError("");
+    updateToken(clean);
   };
 
+  if (approvalPending) {
+    return (
+      <div className="min-h-screen bg-black flex flex-col justify-center items-center text-center p-6 gap-4 safe-top safe-bottom">
+        <div className="w-16 h-16 rounded-2xl bg-[#181818] border border-[#E11D48]/40 flex items-center justify-center text-[#E11D48]">
+          <ShieldCheck size={34} weight="fill" />
+        </div>
+        <h1 className="text-xl font-bold text-slate-50">{t.approvalTitle}</h1>
+        <p className="text-sm text-slate-400 max-w-sm">{t.approvalDesc}</p>
+        <div className="px-3 py-1.5 rounded-lg bg-[#181818] text-xs text-slate-300">
+          {getDeviceName()} · {deviceId.slice(0, 8)}
+        </div>
+        <button
+          type="button"
+          onClick={cancelApproval}
+          className="min-h-[44px] px-5 rounded-xl bg-[#181818] border border-white/10 text-xs text-slate-300"
+        >
+          {t.approvalCancel}
+        </button>
+      </div>
+    );
+  }
+
   if (!token || authError) {
+    const statusMsg = rateLimited
+      ? t.authRateLimited
+      : approvalDenied
+        ? t.approvalDenied
+        : authError || pinError
+          ? pinError || t.authInvalid
+          : t.authHint;
     return (
       <div className="min-h-screen bg-black flex flex-col justify-center p-6 gap-4 safe-top safe-bottom">
         <div className="flex items-center justify-between">
@@ -95,9 +130,7 @@ export function App() {
             {locale.toUpperCase()}
           </button>
         </div>
-        <p className="text-sm text-slate-400">
-          {authError || pinError ? pinError || t.authInvalid : t.authHint}
-        </p>
+        <p className="text-sm text-slate-400">{statusMsg}</p>
         <input
           type="tel"
           inputMode="numeric"
@@ -109,7 +142,7 @@ export function App() {
             setPinInput(digits);
             setPinError("");
             if (digits.length === 6) {
-              void submitPin(digits);
+              submitPin(digits);
             }
           }}
           placeholder={t.pinPlaceholder}
@@ -117,7 +150,7 @@ export function App() {
         />
         <button
           type="button"
-          onClick={() => void submitPin(pinInput)}
+          onClick={() => submitPin(pinInput)}
           className="min-h-[48px] rounded-xl bg-[#E11D48] text-white font-semibold"
         >
           {t.connectRemember}
@@ -151,6 +184,8 @@ export function App() {
         {tab === "trackpad" && (
           <TrackpadView
             token={token}
+            deviceId={deviceId}
+            deviceSecret={deviceSecret}
             windows={windows}
             clipboardText={clipboardText}
             sensitivity={sensitivity}
@@ -158,7 +193,16 @@ export function App() {
             locale={locale}
           />
         )}
-        {tab === "screen" && <ScreenView token={token} sensitivity={sensitivity} send={send} locale={locale} />}
+        {tab === "screen" && (
+          <ScreenView
+            token={token}
+            deviceId={deviceId}
+            deviceSecret={deviceSecret}
+            sensitivity={sensitivity}
+            send={send}
+            locale={locale}
+          />
+        )}
         {tab === "tabs" && (
           <TabsView
             tabs={state.tabs}

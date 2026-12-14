@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import base64
+import html as html_lib
+import subprocess
 import tempfile
-import webbrowser
 from pathlib import Path
+import webbrowser
+from typing import Any
 from PIL import Image, ImageDraw
 import pystray
-from server.config import ServerConfig, rotate_device_token
+from server.config import ServerConfig, revoke_all_devices, rotate_device_token, set_tunnel_enabled
 from server.i18n import detect_lang, tr_text
 from server.pairing import build_pairing_url, generate_qr_png_bytes, get_lan_ip
 
@@ -19,7 +22,12 @@ def create_tray_icon_image() -> Image.Image:
     return img
 
 
-def render_pairing_html(cfg: ServerConfig, extension_connected: bool | None = None) -> str:
+def render_pairing_html(
+    cfg: ServerConfig,
+    extension_connected: bool | None = None,
+    tunnel_snapshot: dict[str, Any] | None = None,
+    pending: list[dict[str, Any]] | None = None,
+) -> str:
     lang = detect_lang()
     ip = get_lan_ip()
     url = build_pairing_url(ip, cfg.port, cfg.device_token)
@@ -43,25 +51,124 @@ def render_pairing_html(cfg: ServerConfig, extension_connected: bool | None = No
         )
         status_line = f'<p style="color:{color};font-size:13px;margin:0">{ext_txt}{guide_link}</p>'
 
+    t_snap = tunnel_snapshot or {"status": "stopped", "publicUrl": None, "error": None}
+    pub_url = t_snap.get("publicUrl")
+    full_tunnel_url = f"{pub_url}/?token={cfg.device_token}" if pub_url else ""
+
+    cf_title = "Cloudflare Tüneli (İsteğe Bağlı Uzaktan Erişim)" if lang == "tr" else "Cloudflare Tunnel (Optional Remote Access)"
+    cf_toggle_label = (
+        ("Tüneli Durdur" if lang == "tr" else "Stop Tunnel")
+        if t_snap.get("status") in ("running", "starting", "downloading")
+        else ("Tüneli Başlat" if lang == "tr" else "Start Tunnel")
+    )
+    cf_copy_label = "Cloudflare URL'sini Kopyala" if lang == "tr" else "Copy Cloudflare URL"
+    cf_copied = "Kopyalandı!" if lang == "tr" else "Copied!"
+    dev_title = "Cihaz Güvenliği & İzinler" if lang == "tr" else "Device Security & Approvals"
+    allow_txt = "İzin Ver" if lang == "tr" else "Allow"
+    deny_txt = "Reddet" if lang == "tr" else "Deny"
+    revoke_txt = "Kaldır" if lang == "tr" else "Revoke"
+    no_dev_txt = "Henüz onaylı veya bekleyen cihaz yok." if lang == "tr" else "No pending or approved devices yet."
+
+    pending_items = pending or []
+    pending_html = "".join(
+        f'<div class="dev-row"><span><b>{html_lib.escape(str(r.get("deviceName", "Phone")))}</b> · {html_lib.escape(str(r.get("via", "")))} ({html_lib.escape(str(r.get("ip", "")))})</span>'
+        f'<div class="row-actions"><button class="ok" onclick="decide(\'{r["requestId"]}\', true)">{allow_txt}</button>'
+        f'<button class="sec" onclick="decide(\'{r["requestId"]}\', false)">{deny_txt}</button></div></div>'
+        for r in pending_items
+    )
+
     return f"""<!doctype html>
 <html lang="{lang}"><head><meta charset="utf-8"><title>LANController QR Pair</title>
-<style>body{{background:#000;color:#f8fafc;font-family:Inter,system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0;gap:14px;text-align:center;padding:24px}}
-img{{background:#fff;padding:16px;border-radius:16px;width:260px;height:260px}}
-.pin{{font-family:monospace;font-size:36px;font-weight:700;letter-spacing:8px;background:#181818;padding:12px 24px;border-radius:14px;color:#e11d48}}
-code{{background:#181818;padding:10px 14px;border-radius:10px;color:#94a3b8;font-size:13px}}</style></head>
-<body><h2>{tr_text("qr_title", lang)}</h2>
-{status_line}
-<img src="data:image/png;base64,{b64}" alt="QR Pairing Code"/>
-<div class="pin">{cfg.device_token}</div>
-<code>http://{ip}:{cfg.port}</code>
-<p>{tr_text("qr_hint", lang)}</p>
+<style>body{{background:#000;color:#f8fafc;font-family:Inter,system-ui,sans-serif;max-width:860px;margin:28px auto;padding:20px;display:flex;flex-direction:column;gap:18px}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px}}
+.card{{background:#0c0c0d;border:1px solid #27272a;border-radius:18px;padding:22px;display:flex;flex-direction:column;align-items:center;gap:12px;text-align:center}}
+img.qr{{background:#fff;padding:12px;border-radius:14px;width:220px;height:220px}}
+.pin{{font-family:monospace;font-size:32px;font-weight:700;letter-spacing:8px;background:#181818;padding:10px 20px;border-radius:12px;color:#e11d48}}
+code,input.url-box{{background:#181818;padding:10px 12px;border-radius:10px;color:#94a3b8;font-size:12px;border:1px solid #27272a;width:100%;box-sizing:border-box;text-align:center}}
+button{{background:#e11d48;color:#fff;border:none;padding:10px 14px;border-radius:10px;cursor:pointer;font-weight:600;font-size:12px}}
+button.sec{{background:#27272a;color:#e2e8f0}}
+button.ok{{background:#16a34a}}
+.row-actions{{display:flex;gap:8px;flex-wrap:wrap;justify-content:center}}
+.dev-list{{width:100%;display:flex;flex-direction:column;gap:8px}}
+.dev-row{{display:flex;justify-content:space-between;align-items:center;gap:10px;background:#181818;padding:10px 12px;border-radius:10px;font-size:12px;text-align:left}}</style></head>
+<body>
+<div class="grid">
+  <div class="card">
+    <h2 style="margin:0">{tr_text("qr_title", lang)}</h2>
+    {status_line}
+    <img class="qr" src="data:image/png;base64,{b64}" alt="QR Pairing Code"/>
+    <div class="pin">{cfg.device_token}</div>
+    <code>http://{ip}:{cfg.port}</code>
+    <p style="font-size:12px;color:#94a3b8;margin:0">{tr_text("qr_hint", lang)}</p>
+  </div>
+  <div class="card">
+    <h2 style="margin:0">{cf_title}</h2>
+    <p id="cfStatus" style="margin:0;font-size:13px;color:#94a3b8">{t_snap.get("status")}</p>
+    <img id="cfQr" class="qr" src="/api/pair/qr?target=tunnel" style="display:{'block' if pub_url else 'none'}" alt="Cloudflare QR"/>
+    <input id="cfUrlBox" class="url-box" readonly value="{html_lib.escape(full_tunnel_url)}" onclick="this.select()" style="display:{'block' if pub_url else 'none'}"/>
+    <div class="row-actions">
+      <button id="cfToggleBtn" onclick="toggleTunnel()">{cf_toggle_label}</button>
+      <button id="cfCopyBtn" class="sec" onclick="copyTunnelUrl()" style="display:{'inline-block' if pub_url else 'none'}">{cf_copy_label}</button>
+    </div>
+  </div>
+</div>
+<div class="card" style="align-items:stretch;text-align:left">
+  <h3 style="margin:0">{dev_title}</h3>
+  <div id="devList" class="dev-list">{pending_html or f'<span style="font-size:12px;color:#71717a">{no_dev_txt}</span>'}</div>
+</div>
+<script>
+async function toggleTunnel(){{
+  await fetch('/api/tunnel/toggle',{{method:'POST'}});
+  refreshPairState();
+}}
+async function copyTunnelUrl(){{
+  const btn=document.getElementById('cfCopyBtn');
+  const res=await fetch('/api/tunnel/copy',{{method:'POST'}});
+  const d=await res.json();
+  if(d.ok){{btn.textContent={cf_copied!r};btn.className='ok';setTimeout(()=>{{btn.textContent={cf_copy_label!r};btn.className='sec';}},2000);}}
+}}
+async function decide(rid,allow){{
+  await fetch('/api/devices/pending/'+rid+'/'+(allow?'approve':'deny'),{{method:'POST'}});
+  refreshPairState();
+}}
+async function revokeDev(did){{
+  await fetch('/api/devices/'+encodeURIComponent(did),{{method:'DELETE'}});
+  refreshPairState();
+}}
+async function refreshPairState(){{
+  try{{
+    const [tr,dr]=await Promise.all([fetch('/api/tunnel/status'),fetch('/api/devices')]);
+    if(tr.ok){{
+      const ts=await tr.json();
+      document.getElementById('cfStatus').textContent=ts.error?(ts.status+' · '+ts.error):ts.status;
+      const active=['running','starting','downloading'].includes(ts.status);
+      document.getElementById('cfToggleBtn').textContent=active?{'Tüneli Durdur' if lang=='tr' else 'Stop Tunnel'!r}:{'Tüneli Başlat' if lang=='tr' else 'Start Tunnel'!r};
+      const qr=document.getElementById('cfQr'),box=document.getElementById('cfUrlBox'),cp=document.getElementById('cfCopyBtn');
+      if(ts.qrUrl){{qr.style.display='block';qr.src='/api/pair/qr?target=tunnel&t='+Date.now();box.style.display='block';box.value=ts.qrUrl;cp.style.display='inline-block';}}
+      else{{qr.style.display='none';box.style.display='none';cp.style.display='none';}}
+    }}
+    if(dr.ok){{
+      const ds=await dr.json();
+      const box=document.getElementById('devList');
+      const items=[];
+      for(const p of (ds.pending||[])){{
+        items.push(`<div class="dev-row"><span><b>${{p.deviceName}}</b> · ${{p.via}} (${{p.ip}})</span><div class="row-actions"><button class="ok" onclick="decide('${{p.requestId}}',true)">{allow_txt}</button><button class="sec" onclick="decide('${{p.requestId}}',false)">{deny_txt}</button></div></div>`);
+      }}
+      for(const a of (ds.approved||[])){{
+        items.push(`<div class="dev-row"><span><b>${{a.name}}</b> · ${{a.via}} (${{a.ip}})</span><button class="sec" onclick="revokeDev('${{a.deviceId}}')">{revoke_txt}</button></div>`);
+      }}
+      box.innerHTML=items.length?items.join(''):'<span style="font-size:12px;color:#71717a">{no_dev_txt}</span>';
+    }}
+  }}catch(_){{}}
+}}
+setInterval(refreshPairState,2500);
+refreshPairState();
+</script>
 </body></html>"""
 
 
 def open_pairing_qr_page(cfg: ServerConfig) -> None:
-    out = Path(tempfile.gettempdir()) / "lancontroller-pair.html"
-    out.write_text(render_pairing_html(cfg), encoding="utf-8")
-    webbrowser.open(out.as_uri())
+    webbrowser.open(f"http://127.0.0.1:{cfg.port}/pair")
 
 
 def render_extension_guide_html(extension_connected: bool | None = None, api_base: str = "") -> str:
@@ -180,7 +287,7 @@ def open_extension_guide_page(cfg: ServerConfig | None = None) -> None:
     webbrowser.open(out.as_uri())
 
 
-def start_tray(cfg: ServerConfig, on_quit) -> pystray.Icon:
+def start_tray(cfg: ServerConfig, on_quit, tunnel_manager=None) -> pystray.Icon:
     lang = detect_lang()
 
     def _open_qr(_icon, _item):
@@ -189,19 +296,68 @@ def start_tray(cfg: ServerConfig, on_quit) -> pystray.Icon:
     def _open_ext_guide(_icon, _item):
         open_extension_guide_page(cfg)
 
+    def _toggle_tunnel(_icon, _item):
+        if tunnel_manager is None:
+            return
+        snap = tunnel_manager.snapshot()
+        if snap["status"] in ("running", "starting", "downloading"):
+            tunnel_manager.stop()
+            set_tunnel_enabled(cfg, False)
+        else:
+            set_tunnel_enabled(cfg, True)
+            tunnel_manager.start(local_port=cfg.port, auto_download=True)
+
+    def _copy_tunnel_url(_icon, _item):
+        if tunnel_manager is None:
+            return
+        from server.win32_input import set_clipboard_text
+
+        pub = tunnel_manager.snapshot().get("publicUrl")
+        if pub:
+            set_clipboard_text(f"{pub}/?token={cfg.device_token}")
+            return
+        set_tunnel_enabled(cfg, True)
+        tunnel_manager.start(
+            local_port=cfg.port,
+            auto_download=True,
+            on_ready=lambda url: set_clipboard_text(f"{url}/?token={cfg.device_token}"),
+        )
+        open_pairing_qr_page(cfg)
+
+    def _revoke_all(_icon, _item):
+        revoke_all_devices(cfg)
+        new_cfg = rotate_device_token()
+        cfg.device_token = new_cfg.device_token
+        open_pairing_qr_page(cfg)
+
     def _rotate(_icon, _item):
         new_cfg = rotate_device_token()
         cfg.device_token = new_cfg.device_token
         open_pairing_qr_page(cfg)
 
+    def _update(_icon, _item):
+        cmd = "irm ('https://raw.githubusercontent.com/ugurhn/LANController/main/scripts/bootstrap.ps1?t=' + [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) | iex"
+        subprocess.Popen(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", cmd])
+
     def _quit(icon, _item):
+        if tunnel_manager is not None:
+            tunnel_manager.stop()
         icon.stop()
         on_quit()
 
+    def _tunnel_label(_item):
+        if tunnel_manager is not None and tunnel_manager.snapshot()["status"] in ("running", "starting", "downloading"):
+            return tr_text("tray_cf_stop", lang)
+        return tr_text("tray_cf_start", lang)
+
     menu = pystray.Menu(
         pystray.MenuItem(tr_text("tray_pair", lang), _open_qr, default=True),
+        pystray.MenuItem(_tunnel_label, _toggle_tunnel),
+        pystray.MenuItem(tr_text("tray_cf_copy", lang), _copy_tunnel_url),
         pystray.MenuItem(tr_text("tray_ext_guide", lang), _open_ext_guide),
+        pystray.MenuItem(tr_text("tray_revoke", lang), _revoke_all),
         pystray.MenuItem(tr_text("tray_reset", lang), _rotate),
+        pystray.MenuItem(tr_text("tray_update", lang), _update),
         pystray.MenuItem(tr_text("tray_quit", lang), _quit),
     )
     return pystray.Icon("LANController", create_tray_icon_image(), "LANController", menu)

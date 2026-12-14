@@ -1,5 +1,13 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { invalidateAuthToken, persistAuthToken, resolveAuthToken } from "../src/hooks/useControllerSocket";
+import {
+  clearDeviceSecret,
+  getDeviceSecret,
+  getOrCreateDeviceId,
+  invalidateAuthToken,
+  persistAuthToken,
+  persistDeviceSecret,
+  resolveAuthToken,
+} from "../src/hooks/useControllerSocket";
 
 describe("PWA Auth Token Persistence", () => {
   beforeEach(() => {
@@ -28,5 +36,17 @@ describe("PWA Auth Token Persistence", () => {
     // User types new PIN 222222; next Home Screen launch still passes ?token=111111 in start_url
     persistAuthToken("222222");
     expect(resolveAuthToken("?token=111111")).toBe("222222");
+  });
+
+  it("persists device id and device secret for PC approval", () => {
+    const id1 = getOrCreateDeviceId();
+    const id2 = getOrCreateDeviceId();
+    expect(id1.length).toBeGreaterThan(8);
+    expect(id2).toBe(id1);
+
+    persistDeviceSecret("sec-xyz-123");
+    expect(getDeviceSecret()).toBe("sec-xyz-123");
+    clearDeviceSecret();
+    expect(getDeviceSecret()).toBe("");
   });
 });

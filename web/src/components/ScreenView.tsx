@@ -98,11 +98,15 @@ function createSilentWavUrl(): string | null {
 
 export function ScreenView({
   token,
+  deviceId = "",
+  deviceSecret = "",
   sensitivity = 2.0,
   send,
   locale,
 }: {
   token: string;
+  deviceId?: string;
+  deviceSecret?: string;
   sensitivity?: number;
   send: (type: string, payload?: Record<string, unknown>) => void;
   locale?: Locale;
@@ -211,9 +215,16 @@ export function ScreenView({
     if (!token) return;
     const init = streamPrefsRef.current;
     const proto = window.location.protocol === "https:" ? "wss" : "ws";
-    const url = `${proto}://${window.location.host}/ws/screen?token=${encodeURIComponent(
+    const qs = new URLSearchParams({
       token,
-    )}&monitor=${monitorIdx}&max_width=${init.maxWidth}&quality=${init.quality}&fps=${init.fps}`;
+      monitor: String(monitorIdx),
+      max_width: String(init.maxWidth),
+      quality: String(init.quality),
+      fps: String(init.fps),
+    });
+    if (deviceId) qs.set("device_id", deviceId);
+    if (deviceSecret) qs.set("device_secret", deviceSecret);
+    const url = `${proto}://${window.location.host}/ws/screen?${qs.toString()}`;
     const ws = new WebSocket(url);
     ws.binaryType = "blob";
 
@@ -245,7 +256,7 @@ export function ScreenView({
         prevUrlRef.current = null;
       }
     };
-  }, [token, monitorIdx]);
+  }, [token, deviceId, deviceSecret, monitorIdx]);
 
   const stopAudioStream = useCallback(() => {
     if (audioWsRef.current) {
@@ -290,7 +301,10 @@ export function ScreenView({
       return;
     }
     const proto = window.location.protocol === "https:" ? "wss" : "ws";
-    const url = `${proto}://${window.location.host}/ws/audio?token=${encodeURIComponent(token)}`;
+    const qs = new URLSearchParams({ token });
+    if (deviceId) qs.set("device_id", deviceId);
+    if (deviceSecret) qs.set("device_secret", deviceSecret);
+    const url = `${proto}://${window.location.host}/ws/audio?${qs.toString()}`;
     const ws = new WebSocket(url);
     ws.binaryType = "arraybuffer";
     audioWsRef.current = ws;
@@ -345,7 +359,7 @@ export function ScreenView({
     return () => {
       stopAudioStream();
     };
-  }, [audioOn, token, stopAudioStream]);
+  }, [audioOn, token, deviceId, deviceSecret, stopAudioStream]);
 
   const toggleAudio = () => {
     resetHudAutoHide();

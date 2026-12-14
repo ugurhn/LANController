@@ -30,6 +30,11 @@ $M = if ($IsTR) {
         AskStartMenu = "[5/6] Baslat Menusu kisayolu eklensin mi? (E/H, varsayilan E)"
         AskAutoStart = "[6/6] Sistem acilinca LANController arka planda otomatik baslatilsin mi? (E/H)"
         AutoStartOk = "Otomatik baslatma aktif edildi."
+        AskCloudflare = "[Opsiyonel] CGNAT/mobil veri uzerinden erisim icin Cloudflare Tunnel kurulsun mu? (E/H, varsayilan H)"
+        DownloadingCf = "cloudflared indiriliyor..."
+        CfReady = "Cloudflare Tunnel hazir! Sag tik menuden URL'yi kopyalayabilirsiniz."
+        CfFail = "UYARI: cloudflared indirilemedi; daha sonra sag tik menuden deneyebilirsiniz."
+        UpdateKeeping = "Mevcut kisayol, firewall ve baslangic ayarlariniz korunuyor..."
         Done = "Kurulum tamamlandi!"
         ExtBoxTitle = "=== SON ADIM: TARAYICI EKLENTISINI YUKLEME (10 SN) ==="
         ExtStep1 = "1. Acilan Opera GX'te sag ustten 'Gelistirici Modu'nu acin."
@@ -70,6 +75,11 @@ $M = if ($IsTR) {
         AskStartMenu = "[5/6] Create Start Menu shortcut? (Y/N, default Y)"
         AskAutoStart = "[6/6] Auto-start LANController in background when Windows boots? (Y/N)"
         AutoStartOk = "Startup auto-launch enabled."
+        AskCloudflare = "[Optional] Install Cloudflare Tunnel (cloudflared) for remote CGNAT/4G access? (Y/N, default N)"
+        DownloadingCf = "Downloading cloudflared..."
+        CfReady = "Cloudflare Tunnel enabled! Copy its URL anytime from the system tray menu."
+        CfFail = "WARNING: Failed to download cloudflared; you can retry later from the system tray."
+        UpdateKeeping = "Preserving existing shortcuts, firewall, and startup preferences..."
         Done = "Installation complete!"
         ExtBoxTitle = "=== FINAL STEP: LOAD BROWSER EXTENSION (10 SEC) ==="
         ExtStep1 = "1. In Opera GX, turn ON 'Developer mode' (top right)."
@@ -107,7 +117,10 @@ if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Adm
 Write-Host $M.Title -ForegroundColor Magenta
 Write-Host $M.StopOld -ForegroundColor Cyan
 Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -match "^python" -and $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine -like "*server.main*" } |
+    Where-Object {
+        ($_.Name -match "^python" -and $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine -like "*server.main*") -or
+        ($_.Name -match "^cloudflared" -and $_.ExecutablePath -and $_.ExecutablePath -like "*LANController*")
+    } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 Start-Sleep -Milliseconds 600
 
@@ -198,11 +211,35 @@ if (Get-Command npm -ErrorAction SilentlyContinue) {
     Write-Host $M.NoNpm -ForegroundColor Yellow
 }
 
+$IsUpgrade = (Test-Path (Join-Path $InstallDir ".venv\Scripts\python.exe"))
+$DeskLink = Join-Path ([Environment]::GetFolderPath("Desktop")) "LANController.lnk"
+$StartMenuDir = Join-Path ([Environment]::GetFolderPath("StartMenu")) "Programs\LANController"
+$StartupLink = Join-Path ([Environment]::GetFolderPath("Startup")) "LANController.lnk"
+
 $AddFirewall = $true
-if (-not $NoPrompt) {
+$AddDesktop = $true
+$AddStartMenu = $true
+$ShouldAutoStart = $AutoStart.IsPresent
+
+if ($IsUpgrade -and -not $NoPrompt) {
+    Write-Host $M.UpdateKeeping -ForegroundColor Cyan
+    $AddDesktop = (Test-Path $DeskLink)
+    $AddStartMenu = (Test-Path $StartMenuDir)
+    $ShouldAutoStart = $ShouldAutoStart -or (Test-Path $StartupLink)
+    $AddFirewall = -not [bool](Get-NetFirewallRule -DisplayName "LANController Port 8765" -ErrorAction SilentlyContinue)
+} elseif (-not $NoPrompt) {
     $fwAns = Read-Host $M.AskFw
     if ($fwAns -match "^[hHnN]") { $AddFirewall = $false }
+    $deskAns = Read-Host $M.AskDesk
+    if ($deskAns -match "^[hHnN]") { $AddDesktop = $false }
+    $smAns = Read-Host $M.AskStartMenu
+    if ($smAns -match "^[hHnN]") { $AddStartMenu = $false }
+    if (-not $AutoStart) {
+        $ans = Read-Host $M.AskAutoStart
+        $ShouldAutoStart = ($ans -match "^[eEyY]")
+    }
 }
+
 if ($AddFirewall) {
     Remove-NetFirewallRule -DisplayName "LANController Port" -ErrorAction SilentlyContinue
     Remove-NetFirewallRule -DisplayName "LANController Port 8765" -ErrorAction SilentlyContinue
@@ -210,26 +247,10 @@ if ($AddFirewall) {
     Write-Host $M.FwOk -ForegroundColor Green
 }
 
-$AddDesktop = $true
-$AddStartMenu = $true
-if (-not $NoPrompt) {
-    $deskAns = Read-Host $M.AskDesk
-    if ($deskAns -match "^[hHnN]") { $AddDesktop = $false }
-    $smAns = Read-Host $M.AskStartMenu
-    if ($smAns -match "^[hHnN]") { $AddStartMenu = $false }
-}
-
 $scArgs = @{ Folder = $true }
 if ($AddDesktop) { $scArgs.Desktop = $true }
 if ($AddStartMenu) { $scArgs.StartMenu = $true }
 & (Join-Path $InstallDir "scripts\create-shortcut.ps1") @scArgs
-
-$StartupLink = Join-Path ([Environment]::GetFolderPath("Startup")) "LANController.lnk"
-$ShouldAutoStart = $AutoStart.IsPresent
-if (-not $NoPrompt -and -not $AutoStart) {
-    $ans = Read-Host $M.AskAutoStart
-    $ShouldAutoStart = ($ans -match "^[eEyY]")
-}
 
 if ($ShouldAutoStart) {
     $Pyw = Join-Path $InstallDir ".venv\Scripts\pythonw.exe"
@@ -245,6 +266,22 @@ if ($ShouldAutoStart) {
     Write-Host $M.AutoStartOk -ForegroundColor Green
 } else {
     Remove-Item $StartupLink -Force -ErrorAction SilentlyContinue
+}
+
+$CfBin = Join-Path $InstallDir "bin\cloudflared.exe"
+if (-not $NoPrompt -and -not (Test-Path $CfBin)) {
+    $cfAns = Read-Host $M.AskCloudflare
+    if ($cfAns -match "^[eEyY]") {
+        Write-Host $M.DownloadingCf -ForegroundColor Cyan
+        try {
+            New-Item -ItemType Directory -Path (Split-Path $CfBin) -Force | Out-Null
+            Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe" -OutFile $CfBin
+            & $VenvPy -c "from server.config import load_or_create_config, set_tunnel_enabled; cfg=load_or_create_config(); set_tunnel_enabled(cfg, True)"
+            Write-Host $M.CfReady -ForegroundColor Green
+        } catch {
+            Write-Host $M.CfFail -ForegroundColor Yellow
+        }
+    }
 }
 
 $OperaGxExe = Join-Path $env:LOCALAPPDATA "Programs\Opera GX\opera.exe"

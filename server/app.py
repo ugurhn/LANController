@@ -2,19 +2,29 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
 from contextlib import asynccontextmanager
 from pathlib import Path
+import time
 from typing import Any, AsyncIterator, Awaitable, Callable
 from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from server.config import ServerConfig, load_or_create_config
+from server.approval import DeviceApprovalManager, PinRateLimiter
+from server.config import (
+    ServerConfig,
+    is_device_approved,
+    load_or_create_config,
+    revoke_all_devices,
+    revoke_device,
+    set_tunnel_enabled,
+)
 from server.hub import ActionDispatcher, ConnectionHub
 from server.pairing import build_pairing_url, generate_qr_png_bytes, get_lan_ip
+from server.tunnel import CloudflareTunnelManager
 
 
 COOKIE_NAME = "lc_token"
+DEVICE_COOKIE_NAME = "lc_device"
 COOKIE_MAX_AGE = 365 * 24 * 60 * 60
 
 
@@ -28,6 +38,43 @@ def _require_loopback(request: Request) -> None:
     client_host = request.client.host if request.client else ""
     if client_host not in ("127.0.0.1", "::1", "testclient"):
         raise HTTPException(status_code=403, detail="Loopback only")
+    # Never allow reverse-proxied Cloudflare Tunnel requests onto local admin/pairing routes
+    if (
+        request.headers.get("cf-connecting-ip")
+        or request.headers.get("cf-ray")
+        or request.headers.get("x-forwarded-for")
+        or request.headers.get("x-forwarded-host")
+    ):
+        raise HTTPException(status_code=403, detail="Direct loopback only")
+    if client_host != "testclient":
+        host_hdr = (request.headers.get("host") or "").split(":")[0].lower()
+        if host_hdr and host_hdr not in ("127.0.0.1", "localhost", "[::1]", "::1"):
+            raise HTTPException(status_code=403, detail="Direct loopback only")
+
+
+def _client_ip_and_via(conn: Request | WebSocket) -> tuple[str, str]:
+    cf_ip = conn.headers.get("cf-connecting-ip")
+    xff = conn.headers.get("x-forwarded-for")
+    cf_ray = conn.headers.get("cf-ray")
+    host_hdr = (conn.headers.get("host") or "").lower()
+    if cf_ip or cf_ray or xff or "trycloudflare.com" in host_hdr:
+        ip = (cf_ip or (xff.split(",")[0].strip() if xff else "") or (conn.client.host if conn.client else "")).strip()
+        return ip or "unknown", "Cloudflare Tunnel"
+    ip = conn.client.host if conn.client else ""
+    return ip or "local", "Local Wi-Fi"
+
+
+def _set_auth_cookies(res: Response, device_token: str, device_secret: str = "") -> None:
+    res.set_cookie(COOKIE_NAME, device_token, max_age=COOKIE_MAX_AGE, path="/", samesite="lax")
+    if device_secret:
+        res.set_cookie(
+            DEVICE_COOKIE_NAME,
+            device_secret,
+            max_age=COOKIE_MAX_AGE,
+            path="/",
+            httponly=True,
+            samesite="lax",
+        )
 
 
 def create_app(
@@ -40,10 +87,23 @@ def create_app(
     startup_hook: Callable[[FastAPI], Awaitable[None]] | None = None,
     clipboard_writer: Callable[[str], bool] | None = None,
     open_extensions_handler: Callable[[], bool] | None = None,
+    approval_manager: DeviceApprovalManager | None = None,
+    tunnel_manager: CloudflareTunnelManager | None = None,
+    rate_limiter: PinRateLimiter | None = None,
 ) -> FastAPI:
     cfg = config or load_or_create_config()
     hub = ConnectionHub()
     hub.system_handler = system_handler
+    limiter = rate_limiter or PinRateLimiter()
+    approvals = approval_manager or DeviceApprovalManager(cfg)
+    tunnel = tunnel_manager or CloudflareTunnelManager(local_port=cfg.port)
+
+    def _is_authorized(token_val: str, device_id: str, device_secret: str) -> bool:
+        if token_val != cfg.device_token:
+            return False
+        if not cfg.require_device_approval:
+            return True
+        return is_device_approved(cfg, device_id, device_secret)
 
     @asynccontextmanager
     async def lifespan(target_app: FastAPI):
@@ -54,6 +114,8 @@ def create_app(
     app = FastAPI(title="LANController", version="1.0.0", lifespan=lifespan)
     app.state.config = cfg
     app.state.hub = hub
+    app.state.approvals = approvals
+    app.state.tunnel = tunnel
 
     @app.get("/api/health")
     async def health():
@@ -64,22 +126,80 @@ def create_app(
         }
 
     @app.get("/api/auth/check")
-    async def auth_check(pin: str = Query("")):
+    async def auth_check(
+        request: Request,
+        pin: str = Query(""),
+        device_id: str = Query(""),
+        device_name: str = Query("Phone"),
+        device_secret: str = Query(""),
+    ):
+        ip, via = _client_ip_and_via(request)
+        locked_for = limiter.is_limited(ip)
+        if locked_for > 0:
+            return JSONResponse({"valid": False, "locked": True, "retryAfter": locked_for}, status_code=429)
+
         if pin != cfg.device_token:
+            retry_after = limiter.record_failure(ip)
+            if retry_after > 0:
+                return JSONResponse({"valid": False, "locked": True, "retryAfter": retry_after}, status_code=429)
             return JSONResponse({"valid": False}, status_code=403)
-        res = JSONResponse({"valid": True})
-        res.set_cookie(COOKIE_NAME, cfg.device_token, max_age=COOKIE_MAX_AGE, path="/", samesite="lax")
+
+        limiter.reset(ip)
+        if not cfg.require_device_approval:
+            res = JSONResponse({"valid": True, "status": "approved"})
+            _set_auth_cookies(res, cfg.device_token)
+            return res
+
+        eff_secret = device_secret or request.cookies.get(DEVICE_COOKIE_NAME, "")
+        if is_device_approved(cfg, device_id, eff_secret):
+            res = JSONResponse({"valid": True, "status": "approved", "deviceSecret": eff_secret})
+            _set_auth_cookies(res, cfg.device_token, eff_secret)
+            return res
+
+        req = approvals.create_or_get_request(device_id=device_id, device_name=device_name, via=via, ip=ip)
+        return JSONResponse({"valid": True, "status": "pending", "requestId": req.request_id}, status_code=202)
+
+    @app.get("/api/auth/status")
+    async def auth_status(request_id: str = Query("")):
+        req = approvals.get_request(request_id)
+        if not req or req.status == "denied":
+            return JSONResponse({"status": "denied"}, status_code=403)
+        if req.status == "pending":
+            return {"status": "pending"}
+        res = JSONResponse({
+            "status": "approved",
+            "deviceToken": cfg.device_token,
+            "deviceSecret": req.device_secret,
+        })
+        _set_auth_cookies(res, cfg.device_token, req.device_secret)
         return res
 
     @app.get("/api/pair")
-    async def pair_info(request_host: str | None = None):
+    async def pair_info(request: Request, request_host: str | None = None):
+        _require_loopback(request)
         ip = request_host or get_lan_ip()
         url = build_pairing_url(ip, cfg.port, cfg.device_token)
-        return {"url": url, "ip": ip, "port": cfg.port, "pin": cfg.device_token}
+        t_snap = tunnel.snapshot()
+        t_url = f"{t_snap['publicUrl']}/?token={cfg.device_token}" if t_snap.get("publicUrl") else None
+        return {
+            "url": url,
+            "ip": ip,
+            "port": cfg.port,
+            "pin": cfg.device_token,
+            "tunnelUrl": t_url,
+            "tunnel": t_snap,
+        }
 
     @app.get("/api/pair/qr")
-    async def pair_qr():
-        url = build_pairing_url(get_lan_ip(), cfg.port, cfg.device_token)
+    async def pair_qr(request: Request, target: str = Query("lan")):
+        _require_loopback(request)
+        if target == "tunnel":
+            pub = tunnel.snapshot().get("publicUrl")
+            if not pub:
+                raise HTTPException(status_code=404, detail="Tunnel not running")
+            url = f"{pub}/?token={cfg.device_token}"
+        else:
+            url = build_pairing_url(get_lan_ip(), cfg.port, cfg.device_token)
         return Response(content=generate_qr_png_bytes(url), media_type="image/png")
 
     @app.get("/pair")
@@ -87,7 +207,93 @@ def create_app(
         _require_loopback(request)
         from server.tray import render_pairing_html
 
-        return HTMLResponse(render_pairing_html(cfg, extension_connected=hub.state.extension_connected))
+        return HTMLResponse(
+            render_pairing_html(
+                cfg,
+                extension_connected=hub.state.extension_connected,
+                tunnel_snapshot=tunnel.snapshot(),
+                pending=approvals.list_pending(),
+            )
+        )
+
+    @app.get("/api/tunnel/status")
+    async def tunnel_status(request: Request):
+        _require_loopback(request)
+        snap = tunnel.snapshot()
+        pub = snap.get("publicUrl")
+        return {
+            **snap,
+            "enabled": cfg.tunnel_enabled,
+            "qrUrl": f"{pub}/?token={cfg.device_token}" if pub else None,
+        }
+
+    @app.post("/api/tunnel/toggle")
+    async def tunnel_toggle(request: Request):
+        _require_loopback(request)
+        snap = tunnel.snapshot()
+        if snap["status"] in ("downloading", "starting", "running"):
+            await asyncio.to_thread(tunnel.stop)
+            set_tunnel_enabled(cfg, False, path=approvals.config_path)
+        else:
+            set_tunnel_enabled(cfg, True, path=approvals.config_path)
+            tunnel.start(local_port=cfg.port, auto_download=True)
+        cur = tunnel.snapshot()
+        return {**cur, "enabled": cfg.tunnel_enabled}
+
+    @app.post("/api/tunnel/copy")
+    async def tunnel_copy(request: Request):
+        _require_loopback(request)
+        pub = tunnel.snapshot().get("publicUrl")
+        if not pub:
+            return {"ok": False, "url": None}
+        full_url = f"{pub}/?token={cfg.device_token}"
+        if clipboard_writer is not None:
+            writer = clipboard_writer
+        else:
+            from server.win32_input import set_clipboard_text
+
+            writer = set_clipboard_text
+        ok = await asyncio.to_thread(writer, full_url)
+        return {"ok": bool(ok), "url": full_url}
+
+    @app.get("/api/devices")
+    async def list_devices(request: Request):
+        _require_loopback(request)
+        approved = [
+            {
+                "deviceId": dev_id,
+                "name": info.get("name", "Phone"),
+                "via": info.get("via", ""),
+                "ip": info.get("ip", ""),
+                "approvedAt": info.get("approved_at", 0),
+            }
+            for dev_id, info in cfg.approved_devices.items()
+        ]
+        return {"approved": approved, "pending": approvals.list_pending()}
+
+    @app.post("/api/devices/pending/{request_id}/approve")
+    async def approve_pending_device(request: Request, request_id: str):
+        _require_loopback(request)
+        req = approvals.approve(request_id)
+        if not req:
+            raise HTTPException(status_code=404, detail="Request not found")
+        return {"ok": True, "deviceId": req.device_id}
+
+    @app.post("/api/devices/pending/{request_id}/deny")
+    async def deny_pending_device(request: Request, request_id: str):
+        _require_loopback(request)
+        req = approvals.deny(request_id)
+        if not req:
+            raise HTTPException(status_code=404, detail="Request not found")
+        return {"ok": True}
+
+    @app.delete("/api/devices/{device_id}")
+    async def remove_approved_device(request: Request, device_id: str):
+        _require_loopback(request)
+        if device_id == "all":
+            revoke_all_devices(cfg, path=approvals.config_path)
+            return {"ok": True}
+        return {"ok": revoke_device(cfg, device_id, path=approvals.config_path)}
 
     @app.get("/extension-guide")
     async def extension_guide_page(request: Request):
@@ -122,10 +328,16 @@ def create_app(
         return {"ok": bool(ok)}
 
     @app.get("/api/loupe")
-    async def loupe(request: Request, token: str = Query("")):
+    async def loupe(
+        request: Request,
+        token: str = Query(""),
+        device_id: str = Query(""),
+        device_secret: str = Query(""),
+    ):
         effective = token or request.cookies.get(COOKIE_NAME, "")
-        if effective != cfg.device_token:
-            raise HTTPException(status_code=403, detail="Invalid token")
+        eff_dev = device_secret or request.cookies.get(DEVICE_COOKIE_NAME, "")
+        if not _is_authorized(effective, device_id, eff_dev):
+            raise HTTPException(status_code=403, detail="Unauthorized")
         if not loupe_provider:
             raise HTTPException(status_code=503, detail="Loupe unavailable")
         data = loupe_provider()
@@ -134,9 +346,15 @@ def create_app(
         return Response(content=data, media_type="image/jpeg")
 
     @app.websocket("/ws/client")
-    async def ws_client(ws: WebSocket, token: str = Query("")):
+    async def ws_client(
+        ws: WebSocket,
+        token: str = Query(""),
+        device_id: str = Query(""),
+        device_secret: str = Query(""),
+    ):
         effective = token or ws.cookies.get(COOKIE_NAME, "")
-        if effective != cfg.device_token:
+        eff_dev = device_secret or ws.cookies.get(DEVICE_COOKIE_NAME, "")
+        if not _is_authorized(effective, device_id, eff_dev):
             await ws.close(code=4403)
             return
         await hub.register_client(ws)
@@ -151,13 +369,16 @@ def create_app(
     async def ws_screen(
         ws: WebSocket,
         token: str = Query(""),
+        device_id: str = Query(""),
+        device_secret: str = Query(""),
         monitor: int = Query(0),
         max_width: int = Query(1920),
         quality: int = Query(82),
         fps: int = Query(60),
     ):
         effective = token or ws.cookies.get(COOKIE_NAME, "")
-        if effective != cfg.device_token:
+        eff_dev = device_secret or ws.cookies.get(DEVICE_COOKIE_NAME, "")
+        if not _is_authorized(effective, device_id, eff_dev):
             await ws.close(code=4403)
             return
         await ws.accept()
@@ -188,7 +409,6 @@ def create_app(
                     "cursor": frame.get("cursor"),
                 })
                 await ws.send_bytes(frame["jpeg"])
-                # Pipeline next capture while waiting for client ACK
                 pending_task = asyncio.create_task(asyncio.to_thread(screen_provider, cur_mon, cur_w, cur_q))
                 ack = await ws.receive_json()
                 prev_cfg = (cur_mon, cur_w, cur_q)
@@ -202,7 +422,6 @@ def create_app(
                 if "fps" in ack:
                     cur_fps = max(5, min(60, int(ack["fps"])))
                 if (cur_mon, cur_w, cur_q) != prev_cfg and pending_task is not None:
-                    # Apply changed resolution/quality immediately on the next frame
                     await pending_task
                     pending_task = None
                 elapsed = time.perf_counter() - t_start
@@ -220,9 +439,15 @@ def create_app(
                     pass
 
     @app.websocket("/ws/audio")
-    async def ws_audio(ws: WebSocket, token: str = Query("")):
+    async def ws_audio(
+        ws: WebSocket,
+        token: str = Query(""),
+        device_id: str = Query(""),
+        device_secret: str = Query(""),
+    ):
         effective = token or ws.cookies.get(COOKIE_NAME, "")
-        if effective != cfg.device_token:
+        eff_dev = device_secret or ws.cookies.get(DEVICE_COOKIE_NAME, "")
+        if not _is_authorized(effective, device_id, eff_dev):
             await ws.close(code=4403)
             return
         await ws.accept()

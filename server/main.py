@@ -92,6 +92,7 @@ def run_server(open_qr: bool = False, open_setup: bool = False) -> None:
         import uvicorn
         from fastapi import FastAPI
         from server.app import create_app
+        from server.approval import DeviceApprovalManager
         from server.audio import WindowsAudioEngine
         from server.audio_stream import stream_wasapi_loopback_pcm
         from server.config import load_or_create_config
@@ -101,6 +102,7 @@ def run_server(open_qr: bool = False, open_setup: bool = False) -> None:
         from server.screen_stream import capture_monitor_frame
         from server.smtc import read_smtc_state
         from server.tray import start_tray
+        from server.tunnel import CloudflareTunnelManager
         from server.win32_input import Win32Controller, get_clipboard_text, set_clipboard_text
 
         cfg = load_or_create_config()
@@ -112,6 +114,8 @@ def run_server(open_qr: bool = False, open_setup: bool = False) -> None:
             return
 
         audio = WindowsAudioEngine()
+        approval_mgr = DeviceApprovalManager(cfg)
+        tunnel_mgr = CloudflareTunnelManager(base_dir=Path(__file__).resolve().parents[1], local_port=cfg.port)
         app_ref: dict[str, FastAPI] = {}
 
         async def broadcast_audio() -> None:
@@ -232,6 +236,8 @@ def run_server(open_qr: bool = False, open_setup: bool = False) -> None:
                     pass
 
             asyncio.create_task(init_audio())
+            if cfg.tunnel_enabled:
+                tunnel_mgr.start(local_port=cfg.port, auto_download=True)
             if open_setup:
                 asyncio.create_task(_run_browser_setup(cfg.port, win32))
             elif open_qr:
@@ -261,6 +267,8 @@ def run_server(open_qr: bool = False, open_setup: bool = False) -> None:
             audio_stream_factory=stream_wasapi_loopback_pcm,
             startup_hook=on_startup,
             open_extensions_handler=win32.open_opera_extensions,
+            approval_manager=approval_mgr,
+            tunnel_manager=tunnel_mgr,
         )
         app_ref["app"] = app
 
@@ -273,9 +281,16 @@ def run_server(open_qr: bool = False, open_setup: bool = False) -> None:
         uv_config = uvicorn.Config(app, host=cfg.host, port=cfg.port, log_level="warning")
         server = uvicorn.Server(uv_config)
 
-        tray_icon = start_tray(cfg, on_quit=lambda: setattr(server, "should_exit", True))
+        tray_icon = start_tray(
+            cfg,
+            on_quit=lambda: setattr(server, "should_exit", True),
+            tunnel_manager=tunnel_mgr,
+        )
         threading.Thread(target=tray_icon.run, daemon=True).start()
-        server.run()
+        try:
+            server.run()
+        finally:
+            tunnel_mgr.stop()
     except Exception as exc:
         err_text = traceback.format_exc()
         with open(log_path, "a", encoding="utf-8") as f:

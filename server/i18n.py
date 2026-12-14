@@ -27,6 +27,11 @@ _STRINGS: dict[str, dict[str, str]] = {
     "tr": {
         "tray_pair": "Telefondan Bağlan (QR)",
         "tray_ext_guide": "Tarayıcı Eklentisi Rehberi",
+        "tray_cf_start": "Cloudflare Tünelini Başlat",
+        "tray_cf_stop": "Cloudflare Tünelini Durdur",
+        "tray_cf_copy": "Cloudflare URL'sini Kopyala",
+        "tray_revoke": "Onaylı Cihazları Sıfırla",
+        "tray_update": "Güncelle (GitHub)",
         "tray_reset": "PIN Sıfırla & Yeni QR",
         "tray_quit": "Çıkış",
         "qr_title": "iPhone ile Bağlan",
@@ -35,6 +40,11 @@ _STRINGS: dict[str, dict[str, str]] = {
     "en": {
         "tray_pair": "Pair Phone (QR)",
         "tray_ext_guide": "Browser Extension Guide",
+        "tray_cf_start": "Start Cloudflare Tunnel",
+        "tray_cf_stop": "Stop Cloudflare Tunnel",
+        "tray_cf_copy": "Copy Cloudflare URL",
+        "tray_revoke": "Revoke Approved Devices",
+        "tray_update": "Check for Updates (GitHub)",
         "tray_reset": "Reset PIN & New QR",
         "tray_quit": "Quit",
         "qr_title": "Connect with iPhone",

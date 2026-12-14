@@ -17,6 +17,8 @@ import type { WindowInfo } from "../types/protocol";
 
 export function TrackpadView({
   token,
+  deviceId = "",
+  deviceSecret = "",
   windows,
   clipboardText,
   sensitivity = 2.0,
@@ -24,6 +26,8 @@ export function TrackpadView({
   locale,
 }: {
   token: string;
+  deviceId?: string;
+  deviceSecret?: string;
   windows: WindowInfo[];
   clipboardText?: string;
   sensitivity?: number;
@@ -65,7 +69,10 @@ export function TrackpadView({
   };
 
   const openLoupe = () => {
-    setLoupeUrl(`/api/loupe?token=${encodeURIComponent(token)}&t=${Date.now()}`);
+    const qs = new URLSearchParams({ token, t: String(Date.now()) });
+    if (deviceId) qs.set("device_id", deviceId);
+    if (deviceSecret) qs.set("device_secret", deviceSecret);
+    setLoupeUrl(`/api/loupe?${qs.toString()}`);
   };
 
   const dispatchPrompt = (submit: boolean) => {
