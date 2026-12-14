@@ -1,11 +1,11 @@
-﻿$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Stop"
 $IsTR = ((Get-UICulture).TwoLetterISOLanguageName -eq "tr")
 
 $M = if ($IsTR) {
     @{
         Title = "=== LANController Web Kurulum & Guncelleyici ==="
         AskDir = "Kurulum klasoru (Bos birakirsaniz"
-        Updating = "Mevcut kurulum bulundu — en son surum indirilip guncelleniyor..."
+        Updating = "Mevcut kurulum bulundu - en son surum indirilip guncelleniyor..."
         Downloading = "GitHub uzerinden en son surum indiriliyor..."
         Installed = "Dosyalar kuruldu / guncellendi"
     }
@@ -13,7 +13,7 @@ $M = if ($IsTR) {
     @{
         Title = "=== LANController Web Installer & Updater ==="
         AskDir = "Install directory (Leave empty for"
-        Updating = "Existing installation detected — downloading latest update..."
+        Updating = "Existing installation detected - downloading latest update..."
         Downloading = "Downloading latest version from GitHub..."
         Installed = "Files extracted / updated at"
     }
