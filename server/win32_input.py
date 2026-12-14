@@ -63,6 +63,7 @@ VK_MAP = {
     "a": 0x41,
     "c": 0x43,
     "d": 0x44,
+    "e": 0x45,
     "f": 0x46,
     "v": 0x56,
     "w": 0x57,
@@ -341,6 +342,13 @@ class Win32Controller:
             if "opera" in win["process"].lower() or "opera" in win["title"].lower():
                 return self.focus_window(win["hwnd"])
         return False
+
+    def open_opera_extensions(self) -> bool:
+        if not self.focus_opera():
+            return False
+        time.sleep(0.15)
+        self.press_hotkey(["ctrl", "shift", "e"])
+        return True
 
     def list_monitors(self) -> list[dict]:
         user32 = ctypes.windll.user32

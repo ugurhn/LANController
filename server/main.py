@@ -202,6 +202,7 @@ def run_server(open_qr: bool = False) -> None:
             loupe_provider=loupe_provider,
             screen_provider=screen_provider,
             startup_hook=on_startup,
+            open_extensions_handler=win32.open_opera_extensions,
         )
         app_ref["app"] = app
 

@@ -23,6 +23,12 @@ def _is_allowed_extension_origin(origin: str | None) -> bool:
     return origin.startswith(("chrome-extension://", "extension://"))
 
 
+def _require_loopback(request: Request) -> None:
+    client_host = request.client.host if request.client else ""
+    if client_host not in ("127.0.0.1", "::1", "testclient"):
+        raise HTTPException(status_code=403, detail="Loopback only")
+
+
 def create_app(
     config: ServerConfig | None = None,
     system_handler: ActionDispatcher | None = None,
@@ -30,6 +36,8 @@ def create_app(
     screen_provider: Callable[[int, int, int], dict[str, Any] | None] | None = None,
     static_dir: Path | None = None,
     startup_hook: Callable[[FastAPI], Awaitable[None]] | None = None,
+    clipboard_writer: Callable[[str], bool] | None = None,
+    open_extensions_handler: Callable[[], bool] | None = None,
 ) -> FastAPI:
     cfg = config or load_or_create_config()
     hub = ConnectionHub()
@@ -74,12 +82,42 @@ def create_app(
 
     @app.get("/pair")
     async def pair_page(request: Request):
-        client_host = request.client.host if request.client else ""
-        if client_host not in ("127.0.0.1", "::1", "testclient"):
-            raise HTTPException(status_code=403, detail="Loopback only")
+        _require_loopback(request)
         from server.tray import render_pairing_html
 
         return HTMLResponse(render_pairing_html(cfg, extension_connected=hub.state.extension_connected))
+
+    @app.get("/extension-guide")
+    async def extension_guide_page(request: Request):
+        _require_loopback(request)
+        from server.tray import render_extension_guide_html
+
+        return HTMLResponse(render_extension_guide_html(extension_connected=hub.state.extension_connected))
+
+    @app.post("/api/extension/copy-path")
+    async def copy_extension_path(request: Request):
+        _require_loopback(request)
+        ext_dist = (Path(__file__).resolve().parents[1] / "extension" / "dist").resolve()
+        if clipboard_writer is not None:
+            writer = clipboard_writer
+        else:
+            from server.win32_input import set_clipboard_text
+
+            writer = set_clipboard_text
+        ok = await asyncio.to_thread(writer, str(ext_dist))
+        return {"ok": bool(ok), "path": str(ext_dist)}
+
+    @app.post("/api/extension/open-extensions")
+    async def open_extensions_page(request: Request):
+        _require_loopback(request)
+        if open_extensions_handler is not None:
+            handler = open_extensions_handler
+        else:
+            from server.win32_input import Win32Controller
+
+            handler = Win32Controller().open_opera_extensions
+        ok = await asyncio.to_thread(handler)
+        return {"ok": bool(ok)}
 
     @app.get("/api/loupe")
     async def loupe(request: Request, token: str = Query("")):

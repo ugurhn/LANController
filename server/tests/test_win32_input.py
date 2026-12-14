@@ -47,8 +47,19 @@ def test_mouse_move_and_hotkey_invoke_sender():
     assert sent[2].ki.dwFlags == KEYEVENTF_KEYUP
     assert sent[3].ki.dwFlags == KEYEVENTF_KEYUP
 
-    for k in ("a", "c", "v", "z", "f4", "f5", "up", "down", "left", "right"):
+    for k in ("a", "c", "e", "v", "z", "f4", "f5", "up", "down", "left", "right"):
         assert k in VK_MAP
+
+
+def test_open_opera_extensions_focuses_and_sends_ctrl_shift_e(monkeypatch):
+    sent = []
+    ctrl = Win32Controller(sender=lambda arr: sent.extend(arr))
+    monkeypatch.setattr(ctrl, "focus_opera", lambda: True)
+    ok = ctrl.open_opera_extensions()
+    assert ok is True
+    assert len(sent) == 6
+    assert [ev.ki.wVk for ev in sent[:3]] == [VK_MAP["ctrl"], VK_MAP["shift"], VK_MAP["e"]]
+    assert [ev.ki.dwFlags for ev in sent[3:]] == [KEYEVENTF_KEYUP, KEYEVENTF_KEYUP, KEYEVENTF_KEYUP]
 
 
 def test_clipboard_roundtrip_and_paste_prompt():

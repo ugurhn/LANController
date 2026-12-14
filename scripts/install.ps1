@@ -35,7 +35,7 @@ $M = if ($IsTR) {
         ExtStep1 = "1. Acilan Opera GX'te sag ustten 'Gelistirici Modu'nu acin."
         ExtStep2 = "2. Sol ustten 'Paketlenmemis oge yukle' butonuna basin."
         ExtStep3 = "3. Panoya kopyalanan yolu Ctrl+V ile yapistirip 'Klasor Sec' deyin:"
-        AskLaunch = "Simdi LANController'i baslatip iPhone QR ekranini acalim mi? (E/H)"
+        AskLaunch = "Simdi LANController'i baslatip QR ve eklenti kurulumunu acalim mi? (E/H, varsayilan E)"
         PressEnter = "Devam etmek icin Enter'a basin..."
         GuideTitle = "Opera GX Eklenti Kurulumu (3 Adım)"
         GuideSteps = @(
@@ -45,6 +45,7 @@ $M = if ($IsTR) {
         )
         GuideCopy = "Yolu Kopyala"
         GuideCopied = "Kopyalandı!"
+        GuideSelected = "Seçildi — Ctrl+C basın"
     }
 } else {
     @{
@@ -72,7 +73,7 @@ $M = if ($IsTR) {
         ExtStep1 = "1. In Opera GX, turn ON 'Developer mode' (top right)."
         ExtStep2 = "2. Click 'Load unpacked' (top left)."
         ExtStep3 = "3. Paste the copied path with Ctrl+V and click 'Select Folder':"
-        AskLaunch = "Start LANController now and open the iPhone QR pairing screen? (Y/N)"
+        AskLaunch = "Start LANController now and open the QR pairing & extension guide? (Y/N, default Y)"
         PressEnter = "Press Enter to finish..."
         GuideTitle = "Opera GX Extension Setup (3 Steps)"
         GuideSteps = @(
@@ -82,6 +83,7 @@ $M = if ($IsTR) {
         )
         GuideCopy = "Copy Path"
         GuideCopied = "Copied!"
+        GuideSelected = "Selected — Press Ctrl+C"
     }
 }
 
@@ -234,8 +236,26 @@ if ($ShouldAutoStart) {
     Remove-Item $StartupLink -Force -ErrorAction SilentlyContinue
 }
 
+$OperaGxExe = Join-Path $env:LOCALAPPDATA "Programs\Opera GX\opera.exe"
+$OperaExe = Join-Path $env:LOCALAPPDATA "Programs\Opera\opera.exe"
+$TargetBrowser = if (Test-Path $OperaGxExe) { $OperaGxExe } elseif (Test-Path $OperaExe) { $OperaExe } else { $null }
+
+function Open-UrlNonElevated {
+    param([string]$Url, [string]$BrowserExe)
+    $progId = (Get-ItemProperty "HKCU:\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice" -ErrorAction SilentlyContinue).ProgId
+    $operaRunning = Get-Process -Name "opera" -ErrorAction SilentlyContinue
+    if ($progId -match "Opera") {
+        Start-Process "explorer.exe" -ArgumentList $Url
+    } elseif ($BrowserExe -and $operaRunning) {
+        Start-Process -FilePath $BrowserExe -ArgumentList $Url
+    } else {
+        Start-Process "explorer.exe" -ArgumentList $Url
+    }
+}
+
 $ExtDist = Join-Path $InstallDir "extension\dist"
-if (Test-Path $ExtDist) {
+$HasExt = Test-Path $ExtDist
+if ($HasExt) {
     Set-Clipboard -Value $ExtDist
     Write-Host ""
     Write-Host "$($M.Done) ($InstallDir)" -ForegroundColor Green
@@ -246,47 +266,15 @@ if (Test-Path $ExtDist) {
     Write-Host $M.ExtStep3
     Write-Host "  $ExtDist" -ForegroundColor Cyan
     Write-Host ""
-
-    if (-not $NoPrompt) {
-        $htmlLang = if ($IsTR) { "tr" } else { "en" }
-        $stepsHtml = ($M.GuideSteps | ForEach-Object { "<li>$_</li>" }) -join ""
-        $guideHtml = @"
-<!doctype html><html lang="$htmlLang"><head><meta charset="utf-8"><title>$($M.GuideTitle)</title>
-<style>body{background:#000;color:#f8fafc;font-family:Inter,system-ui,sans-serif;max-width:680px;margin:48px auto;padding:24px;line-height:1.6}
-.card{background:#0c0c0d;border:1px solid #27272a;border-radius:16px;padding:24px}h1{color:#e11d48;margin-top:0}
-ol{padding-left:20px}li{margin:14px 0}
-.path-box{display:flex;gap:10px;align-items:center;background:#181818;padding:12px 14px;border-radius:12px;margin-top:16px}
-.path-box code{flex:1;color:#fb7185;word-break:break-all;font-size:13px}
-button{background:#e11d48;color:#fff;border:none;padding:10px 16px;border-radius:10px;cursor:pointer;font-weight:600}</style></head>
-<body><div class="card"><h1>$($M.GuideTitle)</h1><ol>$stepsHtml</ol>
-<div class="path-box"><code id="p">$ExtDist</code>
-<button onclick="navigator.clipboard.writeText(document.getElementById('p').textContent);this.textContent='$($M.GuideCopied)'">$($M.GuideCopy)</button></div>
-</div></body></html>
-"@
-        $GuideFile = Join-Path $env:TEMP "lancontroller-ext-guide.html"
-        Set-Content -Path $GuideFile -Value $guideHtml -Encoding UTF8
-        $GuideUri = ([System.Uri]$GuideFile).AbsoluteUri
-
-        $OperaGxExe = Join-Path $env:LOCALAPPDATA "Programs\Opera GX\opera.exe"
-        $OperaExe = Join-Path $env:LOCALAPPDATA "Programs\Opera\opera.exe"
-        $TargetBrowser = if (Test-Path $OperaGxExe) { $OperaGxExe } elseif (Test-Path $OperaExe) { $OperaExe } else { $null }
-        if ($TargetBrowser) {
-            Start-Process -FilePath $TargetBrowser -ArgumentList "opera://extensions"
-            Start-Sleep -Milliseconds 400
-            Start-Process -FilePath $TargetBrowser -ArgumentList $GuideUri
-        } else {
-            Start-Process $GuideUri
-        }
-    }
 }
 
 if (-not $NoPrompt) {
     $startNow = Read-Host $M.AskLaunch
-    if ($startNow -match "^[eEyY]") {
+    $started = $false
+    if ([string]::IsNullOrWhiteSpace($startNow) -or $startNow -match "^[eEyY]") {
         Start-Process -FilePath (Join-Path $InstallDir ".venv\Scripts\pythonw.exe") -ArgumentList "-m server.main" -WorkingDirectory $InstallDir
-        $started = $false
-        for ($i = 0; $i -lt 15; $i++) {
-            Start-Sleep -Milliseconds 350
+        for ($i = 0; $i -lt 20; $i++) {
+            Start-Sleep -Milliseconds 300
             try {
                 $r = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:8765/api/health" -TimeoutSec 1
                 if ($r.StatusCode -eq 200) { $started = $true; break }
@@ -295,8 +283,53 @@ if (-not $NoPrompt) {
         if (-not $started) {
             Write-Host $M.LaunchFail -ForegroundColor Red
         } else {
-            Start-Process "http://127.0.0.1:8765/pair"
+            $hadOperaWindow = [bool](Get-Process -Name "opera" -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 })
+            Open-UrlNonElevated -Url "http://127.0.0.1:8765/pair" -BrowserExe $TargetBrowser
+            if ($HasExt) {
+                Set-Clipboard -Value $ExtDist
+                if ($TargetBrowser -and -not $hadOperaWindow) {
+                    for ($w = 0; $w -lt 24; $w++) {
+                        if (Get-Process -Name "opera" -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }) { break }
+                        Start-Sleep -Milliseconds 250
+                    }
+                    Start-Sleep -Milliseconds 800
+                } else {
+                    Start-Sleep -Milliseconds 350
+                }
+                Open-UrlNonElevated -Url "http://127.0.0.1:8765/extension-guide" -BrowserExe $TargetBrowser
+                if ($TargetBrowser) {
+                    for ($w = 0; $w -lt 16; $w++) {
+                        if (Get-Process -Name "opera" -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }) { break }
+                        Start-Sleep -Milliseconds 250
+                    }
+                    Start-Sleep -Milliseconds 500
+                    try {
+                        Invoke-WebRequest -UseBasicParsing -Method POST -Uri "http://127.0.0.1:8765/api/extension/open-extensions" -TimeoutSec 2 | Out-Null
+                    } catch {}
+                }
+            }
         }
+    } elseif ($HasExt) {
+        $htmlLang = if ($IsTR) { "tr" } else { "en" }
+        $stepsHtml = ($M.GuideSteps | ForEach-Object { "<li>$_</li>" }) -join ""
+        $escapedExt = [System.Net.WebUtility]::HtmlEncode($ExtDist)
+        $guideHtml = @"
+<!doctype html><html lang="$htmlLang"><head><meta charset="utf-8"><title>$($M.GuideTitle)</title>
+<style>body{background:#000;color:#f8fafc;font-family:Inter,system-ui,sans-serif;max-width:680px;margin:48px auto;padding:24px;line-height:1.6}
+.card{background:#0c0c0d;border:1px solid #27272a;border-radius:16px;padding:24px}h1{color:#e11d48;margin-top:0}
+ol{padding-left:20px}li{margin:14px 0}
+.path-box{display:flex;gap:10px;align-items:center;background:#181818;padding:10px 12px;border-radius:12px;margin-top:16px}
+.path-box input{flex:1;background:transparent;border:none;outline:none;color:#fb7185;font-family:monospace;font-size:13px;min-width:0}
+button{background:#e11d48;color:#fff;border:none;padding:10px 16px;border-radius:10px;cursor:pointer;font-weight:600}</style></head>
+<body><div class="card"><h1>$($M.GuideTitle)</h1><ol>$stepsHtml</ol>
+<div class="path-box"><input id="p" type="text" readonly value="$escapedExt" onclick="this.select()">
+<button id="copyBtn" onclick="copyPath()">$($M.GuideCopy)</button></div>
+<script>async function copyPath(){var p=document.getElementById('p'),b=document.getElementById('copyBtn');p.focus();p.select();try{var r=await fetch('http://127.0.0.1:8765/api/extension/copy-path',{method:'POST'});if(r.ok){b.textContent='$($M.GuideCopied)';return;}}catch(e){}b.textContent='$($M.GuideSelected)';}</script>
+</div></body></html>
+"@
+        $GuideFile = Join-Path $env:TEMP "lancontroller-ext-guide.html"
+        Set-Content -Path $GuideFile -Value $guideHtml -Encoding UTF8
+        Open-UrlNonElevated -Url ([System.Uri]$GuideFile).AbsoluteUri -BrowserExe $TargetBrowser
     }
     Read-Host $M.PressEnter | Out-Null
 }

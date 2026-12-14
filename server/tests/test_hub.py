@@ -151,3 +151,31 @@ def test_extension_media_state_broadcasts_to_phone_and_routes_command():
                 "type": "media:command",
                 "payload": {"action": "seekDelta", "value": 10},
             }
+
+
+def test_extension_guide_copy_and_open_endpoints():
+    cfg = ServerConfig(device_token="123456", extension_secret="secret-ext")
+    copied: list[str] = []
+    opened: list[bool] = []
+    app = create_app(
+        cfg,
+        clipboard_writer=lambda text: (copied.append(text), True)[1],
+        open_extensions_handler=lambda: (opened.append(True), True)[1],
+    )
+    client = TestClient(app)
+
+    guide = client.get("/extension-guide")
+    assert guide.status_code == 200
+    assert "navigator.clipboard" not in guide.text
+    assert "/api/extension/copy-path" in guide.text
+    assert "/api/extension/open-extensions" in guide.text
+
+    copy_res = client.post("/api/extension/copy-path")
+    assert copy_res.status_code == 200
+    assert copy_res.json()["ok"] is True
+    assert len(copied) == 1 and "dist" in copied[0]
+
+    open_res = client.post("/api/extension/open-extensions")
+    assert open_res.status_code == 200
+    assert open_res.json() == {"ok": True}
+    assert opened == [True]
