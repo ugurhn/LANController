@@ -36,7 +36,7 @@ def encode_screen_frame(image: Image.Image, max_width: int = 960, quality: int =
         new_h = max(1, int(round(image.height * ratio)))
         target = image.resize((max_width, new_h), Image.Resampling.BILINEAR)
     buf = io.BytesIO()
-    target.save(buf, format="JPEG", quality=max(20, min(92, int(quality))))
+    target.save(buf, format="JPEG", quality=max(20, min(95, int(quality))))
     return buf.getvalue()
 
 
@@ -67,7 +67,10 @@ def capture_monitor_frame(monitor_idx: int = 0, max_width: int = 960, quality: i
         safe_idx = max(0, min(len(physical) - 1, int(monitor_idx)))
         mon = physical[safe_idx]
         shot = sct.grab(mon)
-        img = Image.frombytes("RGB", shot.size, shot.rgb)
+        if hasattr(shot, "bgra"):
+            img = Image.frombuffer("RGB", shot.size, shot.bgra, "raw", "BGRX")
+        else:
+            img = Image.frombytes("RGB", shot.size, shot.rgb)
         monitors_meta = [
             {
                 "index": idx,

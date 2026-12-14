@@ -11,6 +11,7 @@ import {
   LockOpen,
   MagnifyingGlassPlus,
   Prohibit,
+  SlidersHorizontal,
   SpeakerHigh,
   SpeakerSlash,
 } from "@phosphor-icons/react";
@@ -34,10 +35,37 @@ interface CursorMeta {
 type MouseMode = "touch" | "pad" | "off";
 
 const PRESETS = [
-  { key: "low", maxWidth: 854, quality: 55 },
-  { key: "med", maxWidth: 1280, quality: 72 },
-  { key: "high", maxWidth: 1920, quality: 82 },
+  { key: "low", maxWidth: 854, quality: 55, fps: 30 },
+  { key: "med", maxWidth: 1280, quality: 72, fps: 45 },
+  { key: "high", maxWidth: 1920, quality: 82, fps: 60 },
 ] as const;
+
+const SCREEN_PREFS_KEY = "lc_screen_prefs";
+
+interface StreamPrefs {
+  maxWidth: number;
+  quality: number;
+  fps: number;
+}
+
+function loadStreamPrefs(): StreamPrefs {
+  try {
+    const raw = localStorage.getItem(SCREEN_PREFS_KEY);
+    if (raw) {
+      const p = JSON.parse(raw) as Partial<StreamPrefs>;
+      if (typeof p.quality === "number" && typeof p.fps === "number" && typeof p.maxWidth === "number") {
+        return {
+          maxWidth: p.maxWidth <= 0 ? 0 : Math.max(320, Math.min(3840, p.maxWidth)),
+          quality: Math.max(25, Math.min(95, p.quality)),
+          fps: Math.max(5, Math.min(60, p.fps)),
+        };
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { maxWidth: 1920, quality: 82, fps: 60 };
+}
 
 function createSilentWavUrl(): string | null {
   try {
@@ -84,7 +112,11 @@ export function ScreenView({
   const [monitors, setMonitors] = useState<MonitorMeta[]>([]);
   const [cursor, setCursor] = useState<CursorMeta>({ x: 0.5, y: 0.5, inside: false });
   const [monitorIdx, setMonitorIdx] = useState(0);
-  const [presetIdx, setPresetIdx] = useState(2);
+  const [streamPrefs, setStreamPrefs] = useState<StreamPrefs>(() => loadStreamPrefs());
+  const streamPrefsRef = useRef<StreamPrefs>(streamPrefs);
+  const [showQualityPanel, setShowQualityPanel] = useState(false);
+  const [liveFps, setLiveFps] = useState(0);
+  const frameCountRef = useRef(0);
   const [zoom2x, setZoom2x] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [rotated90, setRotated90] = useState(false);
@@ -95,6 +127,19 @@ export function ScreenView({
   const [audioOn, setAudioOn] = useState(false);
   const [mouseMode, setMouseMode] = useState<MouseMode>("touch");
   const [ripple, setRipple] = useState<{ x: number; y: number; id: number } | null>(null);
+
+  const updateStreamPrefs = (patch: Partial<StreamPrefs>) => {
+    setStreamPrefs((prev) => {
+      const next = { ...prev, ...patch };
+      streamPrefsRef.current = next;
+      try {
+        localStorage.setItem(SCREEN_PREFS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -134,15 +179,15 @@ export function ScreenView({
       window.clearTimeout(hudTimerRef.current);
       hudTimerRef.current = null;
     }
-    if (fullscreen && !locked && !showFsKeyboard) {
+    if (fullscreen && !locked && !showFsKeyboard && !showQualityPanel) {
       hudTimerRef.current = window.setTimeout(() => {
         setHudVisible(false);
       }, 3600);
     }
-  }, [fullscreen, locked, showFsKeyboard]);
+  }, [fullscreen, locked, showFsKeyboard, showQualityPanel]);
 
   useEffect(() => {
-    if (fullscreen && hudVisible && !locked && !showFsKeyboard) {
+    if (fullscreen && hudVisible && !locked && !showFsKeyboard && !showQualityPanel) {
       resetHudAutoHide();
     }
     return () => {
@@ -150,16 +195,25 @@ export function ScreenView({
         window.clearTimeout(hudTimerRef.current);
       }
     };
-  }, [fullscreen, hudVisible, locked, showFsKeyboard, resetHudAutoHide]);
+  }, [fullscreen, hudVisible, locked, showFsKeyboard, showQualityPanel, resetHudAutoHide]);
+
+  // Rolling 1s FPS meter
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setLiveFps(frameCountRef.current);
+      frameCountRef.current = 0;
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
 
   // Screen WebSocket
   useEffect(() => {
     if (!token) return;
-    const preset = PRESETS[presetIdx];
+    const init = streamPrefsRef.current;
     const proto = window.location.protocol === "https:" ? "wss" : "ws";
     const url = `${proto}://${window.location.host}/ws/screen?token=${encodeURIComponent(
       token,
-    )}&monitor=${monitorIdx}&max_width=${preset.maxWidth}&quality=${preset.quality}`;
+    )}&monitor=${monitorIdx}&max_width=${init.maxWidth}&quality=${init.quality}&fps=${init.fps}`;
     const ws = new WebSocket(url);
     ws.binaryType = "blob";
 
@@ -173,12 +227,14 @@ export function ScreenView({
         }
         return;
       }
+      frameCountRef.current += 1;
       const nextUrl = URL.createObjectURL(ev.data as Blob);
       if (prevUrlRef.current) URL.revokeObjectURL(prevUrlRef.current);
       prevUrlRef.current = nextUrl;
       setFrameUrl(nextUrl);
       if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "next" }));
+        const cur = streamPrefsRef.current;
+        ws.send(JSON.stringify({ type: "next", maxWidth: cur.maxWidth, quality: cur.quality, fps: cur.fps }));
       }
     };
 
@@ -189,7 +245,7 @@ export function ScreenView({
         prevUrlRef.current = null;
       }
     };
-  }, [token, monitorIdx, presetIdx]);
+  }, [token, monitorIdx]);
 
   const stopAudioStream = useCallback(() => {
     if (audioWsRef.current) {
@@ -579,21 +635,96 @@ export function ScreenView({
 
   const qualityPills = (
     <div className="flex items-center gap-1.5">
-      {PRESETS.map((p, idx) => (
-        <button
-          key={p.key}
-          type="button"
-          onClick={() => {
-            resetHudAutoHide();
-            setPresetIdx(idx);
-          }}
-          className={`min-h-[38px] px-2.5 rounded-xl text-xs whitespace-nowrap ${
-            presetIdx === idx ? "bg-[#E11D48] text-white font-medium" : "bg-[#181818] text-slate-300"
-          }`}
-        >
-          {presetLabels[idx]}
-        </button>
-      ))}
+      {PRESETS.map((p, idx) => {
+        const active = streamPrefs.maxWidth === p.maxWidth && streamPrefs.quality === p.quality;
+        return (
+          <button
+            key={p.key}
+            type="button"
+            onClick={() => {
+              resetHudAutoHide();
+              updateStreamPrefs({ maxWidth: p.maxWidth, quality: p.quality, fps: p.fps });
+            }}
+            className={`min-h-[38px] px-2.5 rounded-xl text-xs whitespace-nowrap ${
+              active ? "bg-[#E11D48] text-white font-medium" : "bg-[#181818] text-slate-300"
+            }`}
+          >
+            {presetLabels[idx]}
+          </button>
+        );
+      })}
+      <button
+        type="button"
+        aria-label={t.qualitySettings}
+        onClick={() => setShowQualityPanel((s) => !s)}
+        className={`min-w-[38px] min-h-[38px] rounded-xl flex items-center justify-center ${
+          showQualityPanel ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-300"
+        }`}
+      >
+        <SlidersHorizontal size={16} />
+      </button>
+    </div>
+  );
+
+  const customQualityPanel = showQualityPanel && (
+    <div className="rounded-2xl bg-[#0C0C0D]/95 border border-white/10 p-3 flex flex-col gap-3">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-slate-300">{t.resolutionLabel}</span>
+        <div className="flex items-center gap-1.5">
+          {[
+            { label: "480p", w: 854 },
+            { label: "720p", w: 1280 },
+            { label: "1080p", w: 1920 },
+            { label: t.nativeRes, w: 0 },
+          ].map((opt) => (
+            <button
+              key={opt.w}
+              type="button"
+              onClick={() => updateStreamPrefs({ maxWidth: opt.w })}
+              className={`min-h-[34px] px-2.5 rounded-lg text-xs whitespace-nowrap ${
+                streamPrefs.maxWidth === opt.w ? "bg-[#E11D48] text-white font-medium" : "bg-[#181818] text-slate-300"
+              }`}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <label className="flex flex-col gap-1.5">
+        <div className="flex items-center justify-between text-xs">
+          <span className="text-slate-300">{t.jpegQualityLabel}</span>
+          <span className="text-[#E11D48] font-semibold tabular-mono">{streamPrefs.quality}%</span>
+        </div>
+        <input
+          type="range"
+          min={25}
+          max={95}
+          step={5}
+          aria-label={t.jpegQualityLabel}
+          value={streamPrefs.quality}
+          onChange={(e) => updateStreamPrefs({ quality: Number(e.target.value) })}
+          className="w-full accent-[#E11D48]"
+        />
+      </label>
+
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-slate-300">{t.targetFpsLabel}</span>
+        <div className="flex items-center gap-1.5">
+          {[15, 30, 60].map((fpsVal) => (
+            <button
+              key={fpsVal}
+              type="button"
+              onClick={() => updateStreamPrefs({ fps: fpsVal })}
+              className={`min-h-[34px] px-2.5 rounded-lg text-xs whitespace-nowrap ${
+                streamPrefs.fps === fpsVal ? "bg-[#E11D48] text-white font-medium" : "bg-[#181818] text-slate-300"
+              }`}
+            >
+              {fpsVal} FPS
+            </button>
+          ))}
+        </div>
+      </div>
     </div>
   );
 
@@ -723,6 +854,11 @@ export function ScreenView({
           <div className="flex items-center justify-between gap-2 order-first">
             <div className="flex items-center gap-2 min-w-0">
               <span className="text-sm font-semibold text-slate-100 whitespace-nowrap">{t.liveScreenTitle}</span>
+              {liveFps > 0 && (
+                <span className="px-2 py-0.5 rounded-md bg-[#181818] text-[11px] font-medium text-emerald-400 tabular-mono whitespace-nowrap">
+                  {liveFps} FPS
+                </span>
+              )}
               <button
                 type="button"
                 onClick={toggleAudio}
@@ -786,6 +922,7 @@ export function ScreenView({
             </div>
           )}
 
+          {customQualityPanel}
           {mouseButtonsRow}
           <LiveKeyboardInput send={send} locale={locale} showQuickKeys />
         </>
@@ -880,6 +1017,7 @@ export function ScreenView({
               </div>
 
               <div className="fixed bottom-3 inset-x-3 z-50 flex flex-col gap-2 bg-black/75 backdrop-blur-md border border-white/10 rounded-2xl p-2 safe-bottom">
+                {customQualityPanel}
                 {showFsKeyboard && <LiveKeyboardInput send={send} locale={locale} showQuickKeys={false} />}
                 {mouseButtonsRow}
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -905,6 +1043,11 @@ export function ScreenView({
                     >
                       <Keyboard size={16} />
                     </button>
+                    {liveFps > 0 && (
+                      <span className="text-[11px] text-emerald-400 font-medium tabular-mono px-1">
+                        {liveFps} FPS
+                      </span>
+                    )}
                   </div>
                   {qualityPills}
                 </div>

@@ -119,6 +119,13 @@ describe("TrackpadView, TabsView and SystemView", () => {
     fireEvent.keyDown(kb, { key: "Enter" });
     expect(send).toHaveBeenCalledWith("input:hotkey", { keys: ["enter"] });
 
+    // Custom quality & FPS tuning drawer
+    fireEvent.click(screen.getByRole("button", { name: /Quality Settings/i }));
+    const qSlider = screen.getByLabelText(/JPEG Quality/i);
+    fireEvent.change(qSlider, { target: { value: "95" } });
+    expect(screen.getByText(/95%/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /60 FPS/i })).toBeInTheDocument();
+
     // Mouse mode toggle cycles/switches cleanly between Off, Touch, and Pad
     const mouseBtn = screen.getByRole("button", { name: /Mouse: Touch/i });
     fireEvent.click(mouseBtn);

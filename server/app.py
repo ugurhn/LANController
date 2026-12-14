@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable
@@ -151,8 +152,9 @@ def create_app(
         ws: WebSocket,
         token: str = Query(""),
         monitor: int = Query(0),
-        max_width: int = Query(960),
-        quality: int = Query(60),
+        max_width: int = Query(1920),
+        quality: int = Query(82),
+        fps: int = Query(60),
     ):
         effective = token or ws.cookies.get(COOKIE_NAME, "")
         if effective != cfg.device_token:
@@ -166,9 +168,16 @@ def create_app(
         cur_mon = monitor
         cur_w = max_width
         cur_q = quality
+        cur_fps = max(5, min(60, fps))
+        pending_task: asyncio.Task[dict[str, Any] | None] | None = None
         try:
             while True:
-                frame = await asyncio.to_thread(screen_provider, cur_mon, cur_w, cur_q)
+                t_start = time.perf_counter()
+                if pending_task is not None:
+                    frame = await pending_task
+                    pending_task = None
+                else:
+                    frame = await asyncio.to_thread(screen_provider, cur_mon, cur_w, cur_q)
                 if not frame:
                     await asyncio.sleep(0.2)
                     continue
@@ -179,16 +188,36 @@ def create_app(
                     "cursor": frame.get("cursor"),
                 })
                 await ws.send_bytes(frame["jpeg"])
+                # Pipeline next capture while waiting for client ACK
+                pending_task = asyncio.create_task(asyncio.to_thread(screen_provider, cur_mon, cur_w, cur_q))
                 ack = await ws.receive_json()
+                prev_cfg = (cur_mon, cur_w, cur_q)
                 if "monitor" in ack:
                     cur_mon = int(ack["monitor"])
                 if "maxWidth" in ack:
-                    cur_w = int(ack["maxWidth"])
+                    w_val = int(ack["maxWidth"])
+                    cur_w = 0 if w_val <= 0 else max(320, min(3840, w_val))
                 if "quality" in ack:
-                    cur_q = int(ack["quality"])
-                await asyncio.sleep(0.005)
+                    cur_q = max(20, min(95, int(ack["quality"])))
+                if "fps" in ack:
+                    cur_fps = max(5, min(60, int(ack["fps"])))
+                if (cur_mon, cur_w, cur_q) != prev_cfg and pending_task is not None:
+                    # Apply changed resolution/quality immediately on the next frame
+                    await pending_task
+                    pending_task = None
+                elapsed = time.perf_counter() - t_start
+                min_interval = 1.0 / float(cur_fps)
+                if elapsed < min_interval:
+                    await asyncio.sleep(min_interval - elapsed)
         except WebSocketDisconnect:
             pass
+        finally:
+            if pending_task is not None and not pending_task.done():
+                pending_task.cancel()
+                try:
+                    await pending_task
+                except BaseException:
+                    pass
 
     @app.websocket("/ws/audio")
     async def ws_audio(ws: WebSocket, token: str = Query("")):
