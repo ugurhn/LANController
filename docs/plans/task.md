@@ -13,8 +13,8 @@
 | 11 | Task 5: Cursor Loupe, Sleep Timer, System Tray & Entrypoint | Done |
 | 12 | Task 6: Opera GX MV3 Extension Scaffolding & Shared Protocol | Done |
 | 13 | Task 7: Extension Player Arbitrator & Tab/Popup-Ad Guard | Done |
-| 14 | Task 8: Extension Cross-Origin Frame Sensor & Page-World Bridge | In Progress |
-| 15 | Task 9: Top-Frame Semantic Episode/Source Extractor | Pending |
+| 14 | Task 8: Extension Cross-Origin Frame Sensor & Page-World Bridge | Done |
+| 15 | Task 9: Top-Frame Semantic Episode/Source Extractor | In Progress |
 | 16 | Task 10: iPhone OLED PWA Scaffolding, Tokens & WebSocket Hook | Pending |
 | 17 | Task 11: PWA Pro Video Remote, JogWheel, Episodes & Eye-Free Mode | Pending |
 | 18 | Task 12: PWA Trackpad + Loupe, Opera Tabs, System View & Build | Pending |
