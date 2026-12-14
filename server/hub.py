@@ -21,13 +21,17 @@ class HubState:
 class ConnectionHub:
     def __init__(self) -> None:
         self.clients: set[WebSocket] = set()
+        self.client_devices: dict[WebSocket, str] = {}
+        self.stream_sockets: dict[str, set[WebSocket]] = {}
         self.extension: WebSocket | None = None
         self.state = HubState()
         self.system_handler: ActionDispatcher | None = None
 
-    async def register_client(self, ws: WebSocket) -> None:
+    async def register_client(self, ws: WebSocket, device_id: str = "") -> None:
         await ws.accept()
         self.clients.add(ws)
+        if device_id:
+            self.client_devices[ws] = device_id
         await ws.send_json({
             "type": "state:snapshot",
             "payload": {
@@ -42,6 +46,32 @@ class ConnectionHub:
 
     def unregister_client(self, ws: WebSocket) -> None:
         self.clients.discard(ws)
+        self.client_devices.pop(ws, None)
+
+    def register_stream(self, device_id: str, ws: WebSocket) -> None:
+        if device_id:
+            self.stream_sockets.setdefault(device_id, set()).add(ws)
+
+    def unregister_stream(self, device_id: str, ws: WebSocket) -> None:
+        if device_id and device_id in self.stream_sockets:
+            self.stream_sockets[device_id].discard(ws)
+            if not self.stream_sockets[device_id]:
+                del self.stream_sockets[device_id]
+
+    def get_online_device_ids(self) -> set[str]:
+        return {did for did in self.client_devices.values() if did}
+
+    async def disconnect_device(self, device_id: str) -> None:
+        targets: list[WebSocket] = [
+            ws for ws, did in list(self.client_devices.items()) if did == device_id
+        ] + list(self.stream_sockets.get(device_id, set()))
+        for ws in targets:
+            self.unregister_client(ws)
+            self.unregister_stream(device_id, ws)
+            try:
+                await ws.close(code=4403)
+            except Exception:
+                pass
 
     async def register_extension(self, ws: WebSocket) -> None:
         await ws.accept()
@@ -66,7 +96,7 @@ class ConnectionHub:
             except Exception:
                 dead.append(ws)
         for ws in dead:
-            self.clients.discard(ws)
+            self.unregister_client(ws)
 
     async def send_to_extension(self, message: dict[str, Any]) -> bool:
         if not self.extension:
@@ -101,9 +131,16 @@ class ConnectionHub:
         elif msg_type == "ext:ping":
             await self.send_to_extension({"type": "ext:pong", "payload": {}})
 
-    async def handle_client_message(self, msg: dict[str, Any]) -> None:
+    async def handle_client_message(
+        self,
+        msg: dict[str, Any],
+        permissions: dict[str, bool] | None = None,
+    ) -> None:
         msg_type = msg.get("type", "")
         payload = msg.get("payload", {})
+        if permissions is not None and not permissions.get("input", True):
+            if msg_type.startswith(("input:", "clipboard:", "media:", "tabs:", "browser:", "system:power", "sleep_timer:", "system:window", "system:focus", "system:teleport")):
+                return
         if msg_type.startswith(("media:", "tabs:", "browser:")):
             sent = await self.send_to_extension({"type": msg_type, "payload": payload})
             if not sent and self.system_handler:

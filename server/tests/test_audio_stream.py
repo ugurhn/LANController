@@ -1,8 +1,19 @@
 import pytest
 from starlette.testclient import TestClient
 from server.app import create_app
-from server.audio_stream import resample_pcm16
+from server.audio_stream import mix_pcm16, resample_pcm16
 from server.config import ServerConfig
+
+
+def test_mix_pcm16_sums_and_clips_safely():
+    import struct
+
+    a = struct.pack("<2h", 20000, -25000)
+    b = struct.pack("<2h", 20000, -15000)
+    mixed = mix_pcm16(a, b)
+    s0, s1 = struct.unpack("<2h", mixed)
+    assert s0 == 32767
+    assert s1 == -32768
 
 
 def test_resample_pcm16_converts_96k_stereo_and_48k_mono():

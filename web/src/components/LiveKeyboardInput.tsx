@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useRef } from "react";
 import { Keyboard } from "@phosphor-icons/react";
 import { getDict, type Locale } from "../i18n";
 
@@ -13,30 +13,26 @@ export function LiveKeyboardInput({
 }) {
   const t = getDict(locale);
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [focused, setFocused] = useState(false);
+  const prevRef = useRef<string>("");
 
-  const resetSentinel = (el: HTMLInputElement) => {
-    el.value = " ";
-    try {
-      el.setSelectionRange(1, 1);
-    } catch {
-      // Ignore selection error on unsupported input states
-    }
-  };
+  const syncDiff = (next: string) => {
+    const prev = prevRef.current;
+    if (prev === next) return;
 
-  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const el = e.currentTarget;
-    const raw = el.value;
-    if (raw === "") {
-      if (focused) {
-        send("input:hotkey", { keys: ["backspace"] });
-        resetSentinel(el);
-      }
-      return;
+    let prefix = 0;
+    const minLen = Math.min(prev.length, next.length);
+    while (prefix < minLen && prev[prefix] === next[prefix]) {
+      prefix += 1;
     }
-    const typed = raw.startsWith(" ") ? raw.slice(1) : raw;
-    if (typed.length > 0) {
-      const parts = typed.split("\n");
+
+    const deletions = prev.length - prefix;
+    for (let i = 0; i < deletions; i++) {
+      send("input:hotkey", { keys: ["backspace"] });
+    }
+
+    const inserted = next.slice(prefix);
+    if (inserted.length > 0) {
+      const parts = inserted.split("\n");
       parts.forEach((part, idx) => {
         if (part.length > 0) {
           send("input:text", { text: part });
@@ -46,21 +42,44 @@ export function LiveKeyboardInput({
         }
       });
     }
-    if (focused) {
-      resetSentinel(el);
-    } else {
-      el.value = "";
+    prevRef.current = next;
+  };
+
+  const clearInput = (el?: HTMLInputElement | null) => {
+    prevRef.current = "";
+    if (el) el.value = "";
+  };
+
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const el = e.currentTarget;
+    syncDiff(el.value);
+    // Only clear after word boundary/space when long, never mid-word while Android IME composes
+    if (el.value.length > 64 && el.value.endsWith(" ")) {
+      clearInput(el);
+    }
+  };
+
+  const handleBeforeInput = (e: React.FormEvent<HTMLInputElement>) => {
+    const native = e.nativeEvent as InputEvent | undefined;
+    if (native?.inputType === "deleteContentBackward" && e.currentTarget.value.length === 0) {
+      send("input:hotkey", { keys: ["backspace"] });
     }
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    const el = e.currentTarget;
     if (e.key === "Backspace") {
       e.preventDefault();
       send("input:hotkey", { keys: ["backspace"] });
-      resetSentinel(e.currentTarget);
+      if (el.value.length > 0) {
+        const trimmed = el.value.slice(0, -1);
+        el.value = trimmed;
+        prevRef.current = trimmed;
+      }
     } else if (e.key === "Enter") {
       e.preventDefault();
       send("input:hotkey", { keys: ["enter"] });
+      clearInput(el);
     } else if (e.key === "Escape") {
       e.preventDefault();
       send("input:hotkey", { keys: ["escape"] });
@@ -83,14 +102,8 @@ export function LiveKeyboardInput({
           autoCapitalize="none"
           spellCheck={false}
           defaultValue=""
-          onFocus={(e) => {
-            setFocused(true);
-            resetSentinel(e.currentTarget);
-          }}
-          onBlur={(e) => {
-            setFocused(false);
-            e.currentTarget.value = "";
-          }}
+          onBeforeInput={handleBeforeInput}
+          onBlur={(e) => clearInput(e.currentTarget)}
           onChange={handleChange}
           onKeyDown={handleKeyDown}
           placeholder={t.liveKeyboardPlaceholder}

@@ -6,17 +6,22 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 import time
 from typing import Any, AsyncIterator, Awaitable, Callable
-from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from server.approval import DeviceApprovalManager, PinRateLimiter
+from server.approval import DeviceApprovalManager, PinRateLimiter, derive_fallback_device_id
 from server.config import (
     ServerConfig,
+    get_device_permissions,
     is_device_approved,
     load_or_create_config,
+    resolve_approved_device_id,
     revoke_all_devices,
     revoke_device,
+    set_mic_stream_enabled,
     set_tunnel_enabled,
+    touch_device_seen,
+    update_device_settings,
 )
 from server.hub import ActionDispatcher, ConnectionHub
 from server.pairing import build_pairing_url, generate_qr_png_bytes, get_lan_ip
@@ -38,7 +43,6 @@ def _require_loopback(request: Request) -> None:
     client_host = request.client.host if request.client else ""
     if client_host not in ("127.0.0.1", "::1", "testclient"):
         raise HTTPException(status_code=403, detail="Loopback only")
-    # Never allow reverse-proxied Cloudflare Tunnel requests onto local admin/pairing routes
     if (
         request.headers.get("cf-connecting-ip")
         or request.headers.get("cf-ray")
@@ -123,6 +127,7 @@ def create_app(
             "status": "ok",
             "extensionConnected": hub.state.extension_connected,
             "clients": len(hub.clients),
+            "micEnabled": cfg.mic_stream_enabled,
         }
 
     @app.get("/api/auth/check")
@@ -150,13 +155,22 @@ def create_app(
             _set_auth_cookies(res, cfg.device_token)
             return res
 
+        ua = request.headers.get("user-agent", "")
+        eff_device_id = (device_id or "").strip() or derive_fallback_device_id(ip, ua)
+        existing_entry = cfg.approved_devices.get(eff_device_id)
+        if isinstance(existing_entry, dict) and existing_entry.get("blocked", False):
+            return JSONResponse({"valid": False, "status": "denied"}, status_code=403)
+
         eff_secret = device_secret or request.cookies.get(DEVICE_COOKIE_NAME, "")
-        if is_device_approved(cfg, device_id, eff_secret):
+        if is_device_approved(cfg, eff_device_id, eff_secret):
+            touch_device_seen(cfg, eff_device_id)
             res = JSONResponse({"valid": True, "status": "approved", "deviceSecret": eff_secret})
             _set_auth_cookies(res, cfg.device_token, eff_secret)
             return res
 
-        req = approvals.create_or_get_request(device_id=device_id, device_name=device_name, via=via, ip=ip)
+        req = approvals.create_or_get_request(device_id=eff_device_id, device_name=device_name, via=via, ip=ip)
+        if req.status == "denied":
+            return JSONResponse({"valid": False, "status": "denied"}, status_code=403)
         return JSONResponse({"valid": True, "status": "pending", "requestId": req.request_id}, status_code=202)
 
     @app.get("/api/auth/status")
@@ -188,6 +202,7 @@ def create_app(
             "pin": cfg.device_token,
             "tunnelUrl": t_url,
             "tunnel": t_snap,
+            "micEnabled": cfg.mic_stream_enabled,
         }
 
     @app.get("/api/pair/qr")
@@ -216,6 +231,12 @@ def create_app(
             )
         )
 
+    @app.post("/api/audio/mic-toggle")
+    async def toggle_mic_stream(request: Request):
+        _require_loopback(request)
+        set_mic_stream_enabled(cfg, not cfg.mic_stream_enabled, path=approvals.config_path)
+        return {"ok": True, "micEnabled": cfg.mic_stream_enabled}
+
     @app.get("/api/tunnel/status")
     async def tunnel_status(request: Request):
         _require_loopback(request)
@@ -224,6 +245,7 @@ def create_app(
         return {
             **snap,
             "enabled": cfg.tunnel_enabled,
+            "micEnabled": cfg.mic_stream_enabled,
             "qrUrl": f"{pub}/?token={cfg.device_token}" if pub else None,
         }
 
@@ -259,6 +281,7 @@ def create_app(
     @app.get("/api/devices")
     async def list_devices(request: Request):
         _require_loopback(request)
+        online_ids = hub.get_online_device_ids()
         approved = [
             {
                 "deviceId": dev_id,
@@ -266,10 +289,14 @@ def create_app(
                 "via": info.get("via", ""),
                 "ip": info.get("ip", ""),
                 "approvedAt": info.get("approved_at", 0),
+                "lastSeen": info.get("last_seen", 0),
+                "blocked": bool(info.get("blocked", False)),
+                "online": dev_id in online_ids,
+                "permissions": info.get("permissions") or {"input": True, "screen": True, "audio": True},
             }
             for dev_id, info in cfg.approved_devices.items()
         ]
-        return {"approved": approved, "pending": approvals.list_pending()}
+        return {"approved": approved, "pending": approvals.list_pending(), "liveClients": len(hub.clients)}
 
     @app.post("/api/devices/pending/{request_id}/approve")
     async def approve_pending_device(request: Request, request_id: str):
@@ -287,12 +314,38 @@ def create_app(
             raise HTTPException(status_code=404, detail="Request not found")
         return {"ok": True}
 
+    @app.patch("/api/devices/{device_id}")
+    async def patch_device(request: Request, device_id: str, body: dict[str, Any] = Body(...)):
+        _require_loopback(request)
+        updated = update_device_settings(
+            cfg,
+            device_id=device_id,
+            name=body.get("name"),
+            blocked=body.get("blocked"),
+            permissions=body.get("permissions"),
+            path=approvals.config_path,
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Device not found")
+        if updated.get("blocked", False):
+            await hub.disconnect_device(device_id)
+        return {"ok": True, "deviceId": device_id}
+
+    @app.post("/api/devices/{device_id}/disconnect")
+    async def disconnect_device_endpoint(request: Request, device_id: str):
+        _require_loopback(request)
+        await hub.disconnect_device(device_id)
+        return {"ok": True}
+
     @app.delete("/api/devices/{device_id}")
     async def remove_approved_device(request: Request, device_id: str):
         _require_loopback(request)
         if device_id == "all":
+            for did in list(cfg.approved_devices.keys()):
+                await hub.disconnect_device(did)
             revoke_all_devices(cfg, path=approvals.config_path)
             return {"ok": True}
+        await hub.disconnect_device(device_id)
         return {"ok": revoke_device(cfg, device_id, path=approvals.config_path)}
 
     @app.get("/extension-guide")
@@ -338,6 +391,8 @@ def create_app(
         eff_dev = device_secret or request.cookies.get(DEVICE_COOKIE_NAME, "")
         if not _is_authorized(effective, device_id, eff_dev):
             raise HTTPException(status_code=403, detail="Unauthorized")
+        if not get_device_permissions(cfg, device_id, eff_dev).get("screen", True):
+            raise HTTPException(status_code=403, detail="Screen permission disabled")
         if not loupe_provider:
             raise HTTPException(status_code=503, detail="Loupe unavailable")
         data = loupe_provider()
@@ -357,11 +412,15 @@ def create_app(
         if not _is_authorized(effective, device_id, eff_dev):
             await ws.close(code=4403)
             return
-        await hub.register_client(ws)
+        resolved_id = resolve_approved_device_id(cfg, device_id, eff_dev) or device_id
+        touch_device_seen(cfg, resolved_id)
+        await hub.register_client(ws, device_id=resolved_id)
         try:
             while True:
                 msg = await ws.receive_json()
-                await hub.handle_client_message(msg)
+                touch_device_seen(cfg, resolved_id)
+                perms = get_device_permissions(cfg, resolved_id, eff_dev)
+                await hub.handle_client_message(msg, permissions=perms)
         except WebSocketDisconnect:
             hub.unregister_client(ws)
 
@@ -381,11 +440,16 @@ def create_app(
         if not _is_authorized(effective, device_id, eff_dev):
             await ws.close(code=4403)
             return
+        resolved_id = resolve_approved_device_id(cfg, device_id, eff_dev) or device_id
+        if not get_device_permissions(cfg, resolved_id, eff_dev).get("screen", True):
+            await ws.close(code=4403)
+            return
         await ws.accept()
         if not screen_provider:
             await ws.close(code=1011)
             return
 
+        hub.register_stream(resolved_id, ws)
         cur_mon = monitor
         cur_w = max_width
         cur_q = quality
@@ -393,6 +457,9 @@ def create_app(
         pending_task: asyncio.Task[dict[str, Any] | None] | None = None
         try:
             while True:
+                if not get_device_permissions(cfg, resolved_id, eff_dev).get("screen", True):
+                    await ws.close(code=4403)
+                    break
                 t_start = time.perf_counter()
                 if pending_task is not None:
                     frame = await pending_task
@@ -431,6 +498,7 @@ def create_app(
         except WebSocketDisconnect:
             pass
         finally:
+            hub.unregister_stream(resolved_id, ws)
             if pending_task is not None and not pending_task.done():
                 pending_task.cancel()
                 try:
@@ -450,18 +518,33 @@ def create_app(
         if not _is_authorized(effective, device_id, eff_dev):
             await ws.close(code=4403)
             return
+        resolved_id = resolve_approved_device_id(cfg, device_id, eff_dev) or device_id
+        if not get_device_permissions(cfg, resolved_id, eff_dev).get("audio", True):
+            await ws.close(code=4403)
+            return
         await ws.accept()
         if not audio_stream_factory:
             await ws.close(code=1011)
             return
-        await ws.send_json({"type": "audio:meta", "sampleRate": 48000, "channels": 2, "format": "s16le"})
+        hub.register_stream(resolved_id, ws)
+        await ws.send_json({
+            "type": "audio:meta",
+            "sampleRate": 48000,
+            "channels": 2,
+            "format": "s16le",
+            "micEnabled": cfg.mic_stream_enabled,
+        })
         stream = audio_stream_factory()
         try:
             async for chunk in stream:
+                if not get_device_permissions(cfg, resolved_id, eff_dev).get("audio", True):
+                    await ws.close(code=4403)
+                    break
                 await ws.send_bytes(chunk)
         except WebSocketDisconnect:
             pass
         finally:
+            hub.unregister_stream(resolved_id, ws)
             aclose = getattr(stream, "aclose", None)
             if callable(aclose):
                 try:

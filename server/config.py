@@ -32,6 +32,7 @@ class ServerConfig(BaseModel):
     auto_close_popups: bool = False
     trackpad_sensitivity: float = 1.35
     tunnel_enabled: bool = False
+    mic_stream_enabled: bool = False
     require_device_approval: bool = False
     approved_devices: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
@@ -76,6 +77,38 @@ def set_tunnel_enabled(cfg: ServerConfig, enabled: bool, path: Path | None = Non
     return cfg
 
 
+def set_mic_stream_enabled(cfg: ServerConfig, enabled: bool, path: Path | None = None) -> ServerConfig:
+    cfg.mic_stream_enabled = bool(enabled)
+    _save_config(path or default_config_path(), cfg)
+    return cfg
+
+
+def _find_device_entry(cfg: ServerConfig, device_id: str, device_secret: str) -> tuple[str, dict[str, Any]] | None:
+    if not device_secret:
+        return None
+    if device_id and device_id in cfg.approved_devices:
+        entry = cfg.approved_devices[device_id]
+        stored = str(entry.get("secret", ""))
+        if stored and secrets.compare_digest(stored, device_secret):
+            return device_id, entry
+        return None
+    for did, entry in cfg.approved_devices.items():
+        stored = str(entry.get("secret", ""))
+        if stored and secrets.compare_digest(stored, device_secret):
+            return did, entry
+    return None
+
+
+def resolve_approved_device_id(cfg: ServerConfig, device_id: str, device_secret: str) -> str | None:
+    found = _find_device_entry(cfg, device_id, device_secret)
+    if not found:
+        return None
+    did, entry = found
+    if entry.get("blocked", False):
+        return None
+    return did
+
+
 def approve_device(
     cfg: ServerConfig,
     device_id: str,
@@ -91,29 +124,81 @@ def approve_device(
         if isinstance(existing, dict) and existing.get("secret")
         else secrets.token_urlsafe(24)
     )
+    perms = (
+        dict(existing.get("permissions", {}))
+        if isinstance(existing, dict) and isinstance(existing.get("permissions"), dict)
+        else {}
+    )
+    merged_perms = {
+        "input": bool(perms.get("input", True)),
+        "screen": bool(perms.get("screen", True)),
+        "audio": bool(perms.get("audio", True)),
+    }
+    now = round(time.time(), 2)
     cfg.approved_devices[clean_id] = {
         "name": (name or "Phone").strip()[:64],
         "via": (via or "LAN").strip()[:32],
         "ip": (ip or "").strip()[:64],
         "secret": secret,
-        "approved_at": round(time.time(), 2),
+        "approved_at": existing.get("approved_at", now) if isinstance(existing, dict) else now,
+        "last_seen": now,
+        "blocked": False,
+        "permissions": merged_perms,
     }
     _save_config(path or default_config_path(), cfg)
     return secret
 
 
 def is_device_approved(cfg: ServerConfig, device_id: str, device_secret: str) -> bool:
-    if not device_secret:
-        return False
+    return resolve_approved_device_id(cfg, device_id, device_secret) is not None
+
+
+def get_device_permissions(cfg: ServerConfig, device_id: str, device_secret: str) -> dict[str, bool]:
+    default_perms = {"input": True, "screen": True, "audio": True}
+    if not cfg.require_device_approval:
+        return default_perms
+    found = _find_device_entry(cfg, device_id, device_secret)
+    if not found:
+        return {"input": False, "screen": False, "audio": False}
+    _, entry = found
+    if entry.get("blocked", False):
+        return {"input": False, "screen": False, "audio": False}
+    raw = entry.get("permissions") or {}
+    return {
+        "input": bool(raw.get("input", True)),
+        "screen": bool(raw.get("screen", True)),
+        "audio": bool(raw.get("audio", True)),
+    }
+
+
+def touch_device_seen(cfg: ServerConfig, device_id: str) -> None:
     if device_id and device_id in cfg.approved_devices:
-        entry = cfg.approved_devices[device_id]
-        stored = str(entry.get("secret", ""))
-        return bool(stored) and secrets.compare_digest(stored, device_secret)
-    for entry in cfg.approved_devices.values():
-        stored = str(entry.get("secret", ""))
-        if stored and secrets.compare_digest(stored, device_secret):
-            return True
-    return False
+        cfg.approved_devices[device_id]["last_seen"] = round(time.time(), 2)
+
+
+def update_device_settings(
+    cfg: ServerConfig,
+    device_id: str,
+    name: str | None = None,
+    blocked: bool | None = None,
+    permissions: dict[str, bool] | None = None,
+    path: Path | None = None,
+) -> dict[str, Any] | None:
+    entry = cfg.approved_devices.get(device_id)
+    if not isinstance(entry, dict):
+        return None
+    if name is not None and name.strip():
+        entry["name"] = name.strip()[:64]
+    if blocked is not None:
+        entry["blocked"] = bool(blocked)
+    if permissions is not None:
+        cur = dict(entry.get("permissions") or {"input": True, "screen": True, "audio": True})
+        for key in ("input", "screen", "audio"):
+            if key in permissions:
+                cur[key] = bool(permissions[key])
+        entry["permissions"] = cur
+    _save_config(path or default_config_path(), cfg)
+    return entry
 
 
 def revoke_device(cfg: ServerConfig, device_id: str, path: Path | None = None) -> bool:

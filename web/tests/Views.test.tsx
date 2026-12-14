@@ -112,8 +112,13 @@ describe("TrackpadView, TabsView and SystemView", () => {
     expect(screen.getByRole("button", { name: /Audio Off/i })).toBeInTheDocument();
     const kb = screen.getByLabelText(/Live Keyboard/i);
     fireEvent.focus(kb);
-    fireEvent.change(kb, { target: { value: "h" } });
-    expect(send).toHaveBeenCalledWith("input:text", { text: "h" });
+    fireEvent.change(kb, { target: { value: "m" } });
+    expect(send).toHaveBeenCalledWith("input:text", { text: "m" });
+    // Android Gboard cumulative value without sentinel reset (m -> me -> mrb -> merhaba)
+    fireEvent.change(kb, { target: { value: "me" } });
+    expect(send).toHaveBeenCalledWith("input:text", { text: "e" });
+    fireEvent.change(kb, { target: { value: "m" } });
+    expect(send).toHaveBeenCalledWith("input:hotkey", { keys: ["backspace"] });
     fireEvent.keyDown(kb, { key: "Backspace" });
     expect(send).toHaveBeenCalledWith("input:hotkey", { keys: ["backspace"] });
     fireEvent.keyDown(kb, { key: "Enter" });

@@ -264,7 +264,7 @@ def run_server(open_qr: bool = False, open_setup: bool = False) -> None:
             system_handler=handle_system_action,
             loupe_provider=loupe_provider,
             screen_provider=screen_provider,
-            audio_stream_factory=stream_wasapi_loopback_pcm,
+            audio_stream_factory=lambda: stream_wasapi_loopback_pcm(mic_enabled_fn=lambda: cfg.mic_stream_enabled),
             startup_hook=on_startup,
             open_extensions_handler=win32.open_opera_extensions,
             approval_manager=approval_mgr,

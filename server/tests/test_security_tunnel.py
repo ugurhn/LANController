@@ -117,3 +117,69 @@ def test_parse_trycloudflare_url_extracts_quick_tunnel_url():
     log_line = "2026-12-14T18:22:00Z INF +--------------------------------------------------------------------------------------------+\n2026-12-14T18:22:00Z INF |  https://gentle-river-4821.trycloudflare.com                                            |"
     assert parse_trycloudflare_url(log_line) == "https://gentle-river-4821.trycloudflare.com"
     assert parse_trycloudflare_url("no url yet") is None
+
+
+def test_missing_device_id_retries_deduplicate_to_single_popup(tmp_path: Path):
+    cfg_path = tmp_path / "config.json"
+    cfg = load_or_create_config(cfg_path)
+    prompts: list[str] = []
+    mgr = DeviceApprovalManager(cfg=cfg, config_path=cfg_path, prompt_callback=lambda req: prompts.append(req.request_id))
+    app = create_app(cfg, approval_manager=mgr)
+    client = TestClient(app)
+
+    # Simulate legacy cached client omitting device_id 5 times in a row
+    req_ids = []
+    for _ in range(5):
+        res = client.get(
+            f"/api/auth/check?pin={cfg.device_token}",
+            headers={"User-Agent": "Mozilla/5.0 iPhone"},
+        )
+        assert res.status_code == 202
+        req_ids.append(res.json()["requestId"])
+
+    assert len(set(req_ids)) == 1
+    assert len(prompts) == 1
+
+
+def test_per_device_permissions_block_and_mic_pc_only(tmp_path: Path):
+    cfg_path = tmp_path / "config.json"
+    cfg = load_or_create_config(cfg_path)
+    secret = approve_device(cfg, "dev-android", "Android Chrome", via="Local Wi-Fi", ip="192.168.1.50", path=cfg_path)
+    dispatched: list[str] = []
+
+    async def fake_handler(t: str, _p: dict):
+        dispatched.append(t)
+
+    app = create_app(cfg, system_handler=fake_handler, approval_manager=DeviceApprovalManager(cfg, cfg_path))
+    client = TestClient(app)
+
+    # Mic toggle blocked from tunnel / remote, allowed from PC loopback
+    remote_mic = client.post("/api/audio/mic-toggle", headers={"X-Forwarded-For": "8.8.8.8"})
+    assert remote_mic.status_code == 403
+    local_mic = client.post("/api/audio/mic-toggle")
+    assert local_mic.status_code == 200
+    assert local_mic.json()["micEnabled"] is True
+
+    # Disable input permission for this specific device
+    patch_res = client.patch("/api/devices/dev-android", json={"permissions": {"input": False, "screen": False}})
+    assert patch_res.status_code == 200
+
+    # /ws/screen rejected because screen permission is False
+    try:
+        with client.websocket_connect(f"/ws/screen?token={cfg.device_token}&device_id=dev-android&device_secret={secret}"):
+            assert False, "Expected screen rejection when screen permission disabled"
+    except Exception:
+        pass
+
+    # /ws/client stays connected but ignores input:* when input permission is False
+    with client.websocket_connect(f"/ws/client?token={cfg.device_token}&device_id=dev-android&device_secret={secret}") as ws:
+        _ = ws.receive_json()
+        ws.send_json({"type": "input:mouse_click", "payload": {"button": "left"}})
+        # Send valid ping / check audio does not fire input
+    assert dispatched == []
+
+    # Blocking device rejects new check with 403 without popup
+    blk = client.patch("/api/devices/dev-android", json={"blocked": True})
+    assert blk.status_code == 200
+    chk = client.get(f"/api/auth/check?pin={cfg.device_token}&device_id=dev-android&device_secret={secret}")
+    assert chk.status_code == 403

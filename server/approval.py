@@ -2,13 +2,20 @@ from __future__ import annotations
 
 import ctypes
 from dataclasses import dataclass
+import hashlib
 from pathlib import Path
+import queue
 import secrets
 import threading
 import time
 from typing import Callable
 from server.config import ServerConfig, approve_device
 from server.i18n import detect_lang
+
+
+def derive_fallback_device_id(ip: str, user_agent: str) -> str:
+    digest = hashlib.sha256(f"{ip}|{user_agent}".encode("utf-8", errors="ignore")).hexdigest()[:12]
+    return f"ua-{digest}"
 
 
 class PinRateLimiter:
@@ -63,34 +70,30 @@ class PendingApproval:
     device_secret: str = ""
 
 
-def _win32_prompt_dialog(req: PendingApproval, decide_fn: Callable[[str, bool], None]) -> None:
-    def _worker() -> None:
-        lang = detect_lang()
-        if lang == "tr":
-            title = "LANController — Yeni Cihaz İzni"
-            body = (
-                f"Yeni bir cihaz bilgisayarınızı kontrol etmek istiyor:\n\n"
-                f"Cihaz: {req.device_name}\n"
-                f"Bağlantı: {req.via} ({req.ip})\n\n"
-                f"İzin verilsin mi?"
-            )
-        else:
-            title = "LANController — Device Approval"
-            body = (
-                f"A new device wants to control this PC:\n\n"
-                f"Device: {req.device_name}\n"
-                f"Source: {req.via} ({req.ip})\n\n"
-                f"Allow this device?"
-            )
-        # MB_YESNO (0x4) | MB_ICONQUESTION (0x20) | MB_SYSTEMMODAL (0x1000) | MB_SETFOREGROUND (0x10000) | MB_TOPMOST (0x40000)
-        flags = 0x4 | 0x20 | 0x1000 | 0x10000 | 0x40000
-        try:
-            res = ctypes.windll.user32.MessageBoxW(0, body, title, flags)
-            decide_fn(req.request_id, res == 6)  # IDYES == 6
-        except Exception:
-            decide_fn(req.request_id, False)
-
-    threading.Thread(target=_worker, daemon=True).start()
+def _show_win32_dialog(req: PendingApproval) -> bool:
+    lang = detect_lang()
+    if lang == "tr":
+        title = "LANController — Yeni Cihaz İzni"
+        body = (
+            f"Yeni bir cihaz bilgisayarınızı kontrol etmek istiyor:\n\n"
+            f"Cihaz: {req.device_name}\n"
+            f"Bağlantı: {req.via} ({req.ip})\n\n"
+            f"İzin verilsin mi?"
+        )
+    else:
+        title = "LANController — Device Approval"
+        body = (
+            f"A new device wants to control this PC:\n\n"
+            f"Device: {req.device_name}\n"
+            f"Source: {req.via} ({req.ip})\n\n"
+            f"Allow this device?"
+        )
+    flags = 0x4 | 0x20 | 0x1000 | 0x10000 | 0x40000
+    try:
+        res = ctypes.windll.user32.MessageBoxW(0, body, title, flags)
+        return res == 6  # IDYES == 6
+    except Exception:
+        return False
 
 
 class DeviceApprovalManager:
@@ -100,13 +103,38 @@ class DeviceApprovalManager:
         config_path: Path | None = None,
         prompt_callback: Callable[[PendingApproval], None] | None = None,
         ttl_sec: float = 90.0,
+        deny_cooldown_sec: float = 20.0,
     ) -> None:
         self.cfg = cfg
         self.config_path = config_path
         self.ttl_sec = ttl_sec
+        self.deny_cooldown_sec = deny_cooldown_sec
         self._requests: dict[str, PendingApproval] = {}
+        self._denied_until: dict[str, float] = {}
         self._lock = threading.Lock()
         self._prompt_callback = prompt_callback
+        self._dialog_queue: queue.Queue[PendingApproval] = queue.Queue()
+        self._dialog_worker_started = False
+
+    def _ensure_dialog_worker(self) -> None:
+        if self._dialog_worker_started:
+            return
+        self._dialog_worker_started = True
+
+        def _worker() -> None:
+            while True:
+                req = self._dialog_queue.get()
+                try:
+                    # Skip if already decided via /pair or expired while queued
+                    cur = self.get_request(req.request_id)
+                    if not cur or cur.status != "pending" or cur.device_id in self.cfg.approved_devices:
+                        continue
+                    allowed = _show_win32_dialog(cur)
+                    self._decide_from_prompt(cur.request_id, allowed)
+                finally:
+                    self._dialog_queue.task_done()
+
+        threading.Thread(target=_worker, daemon=True).start()
 
     def _prune_locked(self, now: float) -> None:
         expired = [
@@ -123,9 +151,16 @@ class DeviceApprovalManager:
         new_req: PendingApproval | None = None
         with self._lock:
             self._prune_locked(now)
+            # Reuse existing pending request for this device_id or if within cooldown after denial
             for req in self._requests.values():
                 if req.device_id == clean_id and req.status == "pending":
                     return req
+            cooldown = self._denied_until.get(clean_id, 0.0)
+            if cooldown > now:
+                for req in reversed(list(self._requests.values())):
+                    if req.device_id == clean_id and req.status == "denied":
+                        return req
+
             rid = secrets.token_urlsafe(12)
             req = PendingApproval(
                 request_id=rid,
@@ -141,7 +176,9 @@ class DeviceApprovalManager:
         if self._prompt_callback is not None:
             self._prompt_callback(new_req)
         else:
-            _win32_prompt_dialog(new_req, self._decide_from_prompt)
+            with self._lock:
+                self._ensure_dialog_worker()
+            self._dialog_queue.put(new_req)
         return new_req
 
     def _decide_from_prompt(self, request_id: str, allowed: bool) -> None:
@@ -187,6 +224,7 @@ class DeviceApprovalManager:
                 )
                 req.device_secret = secret
                 req.status = "approved"
+                self._denied_until.pop(req.device_id, None)
             return req
 
     def deny(self, request_id: str) -> PendingApproval | None:
@@ -195,4 +233,5 @@ class DeviceApprovalManager:
             if not req:
                 return None
             req.status = "denied"
+            self._denied_until[req.device_id] = time.time() + self.deny_cooldown_sec
             return req
