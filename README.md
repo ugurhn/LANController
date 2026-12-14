@@ -22,15 +22,22 @@ A personal local-network remote controller that turns an iPhone (via Safari "Add
 
 ## Quick Setup (Windows + Opera GX + iPhone)
 
-### Option A: One-Command Install via Git (Recommended — installs cleanly into `%LOCALAPPDATA%\LANController`)
+Choose whichever install method you prefer (all run the same setup wizard that lets you pick the install folder, Desktop/Start Menu icons, Firewall rule `8765`, and Windows Startup auto-launch):
+
+### Option A: One-Command Install via Git (Recommended)
 ```powershell
 git clone https://github.com/ugurhn/LANController.git "$env:LOCALAPPDATA\LANController"; & "$env:LOCALAPPDATA\LANController\scripts\install.ps1"
 ```
-The setup wizard lets you choose the install location, Desktop/Start Menu icons, Windows Firewall rule (`8765`), and optional Windows Startup auto-launch.
 
-### Option B: Download ZIP (No Git Required)
+### Option B: One-Line PowerShell Web Installer (No Git Required)
+```powershell
+irm https://raw.githubusercontent.com/ugurhn/LANController/main/scripts/bootstrap.ps1 | iex
+```
+*(Note: Browsers with aggressive paste protection such as Opera GX may show a warning when copying `irm ... | iex` commands via a Copy button; use Option A or C if you prefer not to bypass it, or inspect [`scripts/bootstrap.ps1`](scripts/bootstrap.ps1) before running.)*
+
+### Option C: Download ZIP (`Setup.bat`)
 1. Click **Code → Download ZIP** and extract it anywhere (even `Downloads`).
-2. Double-click `Setup.bat` — it will offer to copy itself cleanly into `%LOCALAPPDATA%\LANController`, install dependencies, configure shortcuts/auto-start, and clean up any manual steps.
+2. Double-click `Setup.bat` — it will offer to copy itself cleanly into `%LOCALAPPDATA%\LANController`, install dependencies, and configure shortcuts/auto-start.
 
 ### Prerequisites
 - Windows 10/11

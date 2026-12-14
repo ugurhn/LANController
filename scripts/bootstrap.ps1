@@ -13,7 +13,7 @@ $TempZip = Join-Path $env:TEMP "lancontroller-main.zip"
 $TempExtract = Join-Path $env:TEMP "lancontroller-extract"
 
 Write-Host "GitHub uzerinden indiriliyor..." -ForegroundColor Cyan
-Invoke-WebRequest -Uri "https://github.com/ugurhn/LANController/archive/refs/heads/main.zip" -OutFile $TempZip
+Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/ugurhn/LANController/archive/refs/heads/main.zip" -OutFile $TempZip
 
 if (Test-Path $TempExtract) { Remove-Item $TempExtract -Recurse -Force }
 Expand-Archive -Path $TempZip -DestinationPath $TempExtract -Force
@@ -27,4 +27,4 @@ Remove-Item $TempZip -Force -ErrorAction SilentlyContinue
 Remove-Item $TempExtract -Recurse -Force -ErrorAction SilentlyContinue
 
 Write-Host "Dosyalar kuruldu: $TargetDir" -ForegroundColor Green
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $TargetDir "scripts\install.ps1")
+& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $TargetDir "scripts\install.ps1") -SkipDirPrompt

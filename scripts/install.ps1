@@ -1,6 +1,7 @@
 param(
     [switch]$AutoStart,
-    [switch]$NoPrompt
+    [switch]$NoPrompt,
+    [switch]$SkipDirPrompt
 )
 
 $ErrorActionPreference = "Stop"
@@ -13,6 +14,7 @@ if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Adm
     $argList = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`""
     if ($AutoStart) { $argList += " -AutoStart" }
     if ($NoPrompt) { $argList += " -NoPrompt" }
+    if ($SkipDirPrompt) { $argList += " -SkipDirPrompt" }
     Start-Process powershell.exe -Verb RunAs -ArgumentList $argList
     exit 0
 }
@@ -24,7 +26,7 @@ $InDownloadsOrTemp = ($RepoRoot -match "\\Downloads\\|\\Temp\\")
 $SuggestedDir = if ($InDownloadsOrTemp) { Join-Path $env:LOCALAPPDATA "LANController" } else { $RepoRoot }
 
 $InstallDir = $SuggestedDir
-if (-not $NoPrompt) {
+if (-not $NoPrompt -and -not $SkipDirPrompt) {
     $DirInput = Read-Host "[1/6] Nereye kurulsun? (Bos birakirsaniz: $SuggestedDir)"
     if (-not [string]::IsNullOrWhiteSpace($DirInput)) {
         $InstallDir = $DirInput.Trim('"')
