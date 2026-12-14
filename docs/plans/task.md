@@ -10,8 +10,8 @@
 | 8 | Task 2: Typed WebSocket Protocol & Hub Routing | Done |
 | 9 | Task 3: Win32 Low-Latency Input, Unicode Keyboard, Window & Power | Done |
 | 10 | Task 4: Windows CoreAudio Engine & SMTC Media Fallback | Done |
-| 11 | Task 5: Cursor Loupe, Sleep Timer, System Tray & Entrypoint | In Progress |
-| 12 | Task 6: Opera GX MV3 Extension Scaffolding & Shared Protocol | Pending |
+| 11 | Task 5: Cursor Loupe, Sleep Timer, System Tray & Entrypoint | Done |
+| 12 | Task 6: Opera GX MV3 Extension Scaffolding & Shared Protocol | In Progress |
 | 13 | Task 7: Extension Player Arbitrator & Tab/Popup-Ad Guard | Pending |
 | 14 | Task 8: Extension Cross-Origin Frame Sensor & Page-World Bridge | Pending |
 | 15 | Task 9: Top-Frame Semantic Episode/Source Extractor | Pending |

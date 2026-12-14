@@ -1,0 +1,58 @@
+from __future__ import annotations
+
+import base64
+import tempfile
+import webbrowser
+from pathlib import Path
+from PIL import Image, ImageDraw
+import pystray
+from server.config import ServerConfig, rotate_device_token
+from server.pairing import build_pairing_url, generate_qr_png_bytes, get_lan_ip
+
+
+def create_tray_icon_image() -> Image.Image:
+    img = Image.new("RGBA", (64, 64), (12, 12, 13, 255))
+    draw = ImageDraw.Draw(img)
+    draw.rounded_rectangle([6, 6, 58, 58], radius=14, outline=(225, 29, 72, 255), width=4)
+    draw.polygon([(26, 20), (46, 32), (26, 44)], fill=(225, 29, 72, 255))
+    return img
+
+
+def open_pairing_qr_page(cfg: ServerConfig) -> None:
+    ip = get_lan_ip()
+    url = build_pairing_url(ip, cfg.port, cfg.device_token)
+    b64 = base64.b64encode(generate_qr_png_bytes(url)).decode("ascii")
+    html = f"""<!doctype html>
+<html lang="tr"><head><meta charset="utf-8"><title>LANController QR Pair</title>
+<style>body{{background:#000;color:#f8fafc;font-family:Inter,system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0;gap:16px}}
+img{{background:#fff;padding:16px;border-radius:16px;width:280px;height:280px}}
+code{{background:#181818;padding:10px 14px;border-radius:10px;color:#fb7185;font-size:14px}}</style></head>
+<body><h2>iPhone ile QR Kodu Okut</h2>
+<img src="data:image/png;base64,{b64}" alt="QR Pairing Code"/>
+<code>{url}</code>
+<p>Safari'de açıldıktan sonra Paylaş → Ana Ekrana Ekle yapın.</p>
+</body></html>"""
+    out = Path(tempfile.gettempdir()) / "lancontroller-pair.html"
+    out.write_text(html, encoding="utf-8")
+    webbrowser.open(out.as_uri())
+
+
+def start_tray(cfg: ServerConfig, on_quit) -> pystray.Icon:
+    def _open_qr(_icon, _item):
+        open_pairing_qr_page(cfg)
+
+    def _rotate(_icon, _item):
+        new_cfg = rotate_device_token()
+        cfg.device_token = new_cfg.device_token
+        open_pairing_qr_page(cfg)
+
+    def _quit(icon, _item):
+        icon.stop()
+        on_quit()
+
+    menu = pystray.Menu(
+        pystray.MenuItem("Telefondan Bağlan (QR)", _open_qr, default=True),
+        pystray.MenuItem("Token Sıfırla & Yeni QR", _rotate),
+        pystray.MenuItem("Çıkış", _quit),
+    )
+    return pystray.Icon("LANController", create_tray_icon_image(), "LANController", menu)

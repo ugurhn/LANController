@@ -1,0 +1,151 @@
+from __future__ import annotations
+
+import argparse
+import asyncio
+import threading
+import uvicorn
+from fastapi import FastAPI
+from server.app import create_app
+from server.audio import WindowsAudioEngine
+from server.config import load_or_create_config
+from server.loupe import capture_cursor_loupe
+from server.pairing import build_pairing_url, get_lan_ip
+from server.scheduler import SleepTimerScheduler
+from server.smtc import read_smtc_state
+from server.tray import open_pairing_qr_page, start_tray
+from server.win32_input import Win32Controller
+
+
+def run_server(open_qr: bool = False) -> None:
+    cfg = load_or_create_config()
+    win32 = Win32Controller()
+    audio = WindowsAudioEngine()
+    app_ref: dict[str, FastAPI] = {}
+
+    async def broadcast_audio() -> None:
+        hub = app_ref["app"].state.hub
+        hub.state.audio = await asyncio.to_thread(audio.get_state)
+        await hub.broadcast_clients({"type": "state:audio", "payload": hub.state.audio.model_dump()})
+
+    async def on_timer_tick(state) -> None:
+        hub = app_ref["app"].state.hub
+        hub.state.sleep_timer = state
+        await hub.broadcast_clients({"type": "state:sleep_timer", "payload": state.model_dump()})
+
+    async def on_timer_expire(action: str) -> None:
+        hub = app_ref["app"].state.hub
+        await hub.send_to_extension({"type": "media:command", "payload": {"action": "pause"}})
+        win32.power_action(action)
+
+    scheduler = SleepTimerScheduler(on_expire=on_timer_expire, on_tick=on_timer_tick)
+
+    async def handle_system_action(msg_type: str, payload: dict) -> None:
+        hub = app_ref["app"].state.hub
+        if msg_type == "input:mouse_move":
+            win32.move_mouse(int(payload.get("dx", 0)), int(payload.get("dy", 0)))
+        elif msg_type == "input:mouse_click":
+            win32.click(str(payload.get("button", "left")), bool(payload.get("double", False)))
+        elif msg_type == "input:mouse_down":
+            win32.mouse_down(str(payload.get("button", "left")))
+        elif msg_type == "input:mouse_up":
+            win32.mouse_up(str(payload.get("button", "left")))
+        elif msg_type == "input:scroll":
+            win32.scroll(int(payload.get("dx", 0)), int(payload.get("dy", 0)))
+        elif msg_type == "input:text":
+            win32.type_text(str(payload.get("text", "")))
+        elif msg_type == "input:hotkey":
+            win32.press_hotkey(list(payload.get("keys", [])))
+        elif msg_type == "audio:refresh":
+            await broadcast_audio()
+        elif msg_type == "audio:master_volume":
+            await asyncio.to_thread(audio.set_master_volume, float(payload.get("value", 1.0)))
+            await broadcast_audio()
+        elif msg_type == "audio:master_mute":
+            await asyncio.to_thread(audio.set_master_mute, bool(payload.get("muted", False)))
+            await broadcast_audio()
+        elif msg_type == "audio:session_volume":
+            await asyncio.to_thread(audio.set_session_volume, int(payload["pid"]), float(payload.get("value", 1.0)))
+            await broadcast_audio()
+        elif msg_type == "audio:session_mute":
+            await asyncio.to_thread(audio.set_session_mute, int(payload["pid"]), bool(payload.get("muted", False)))
+            await broadcast_audio()
+        elif msg_type == "audio:output_switch":
+            await asyncio.to_thread(audio.switch_output_device, str(payload["id"]))
+            await broadcast_audio()
+        elif msg_type == "system:windows_list":
+            await hub.broadcast_clients({"type": "state:windows", "payload": {"windows": win32.list_windows()}})
+        elif msg_type == "system:window_focus":
+            win32.focus_window(int(payload["hwnd"]))
+        elif msg_type == "system:focus_opera":
+            win32.focus_opera()
+        elif msg_type == "system:teleport_monitor":
+            win32.teleport_cursor_next_monitor()
+        elif msg_type == "system:power":
+            win32.power_action(str(payload.get("action", "monitor_off")))
+        elif msg_type == "system:fullscreen_fallback":
+            win32.focus_opera()
+            win32.press_hotkey([str(payload.get("key", "f"))])
+        elif msg_type == "sleep_timer:start":
+            await scheduler.start(int(payload.get("seconds", 1800)), str(payload.get("action", "monitor_off")))
+        elif msg_type == "sleep_timer:cancel":
+            await scheduler.cancel()
+        elif msg_type == "media:command":
+            action = payload.get("action")
+            if action in ("play", "pause", "toggle"):
+                win32.press_hotkey(["media_play_pause"])
+            elif action == "next":
+                win32.press_hotkey(["media_next"])
+            elif action == "prev":
+                win32.press_hotkey(["media_prev"])
+
+    def loupe_provider() -> bytes | None:
+        x, y = win32.get_cursor_pos()
+        return capture_cursor_loupe(x, y, size=300)
+
+    async def on_startup(target_app: FastAPI) -> None:
+        hub = target_app.state.hub
+        hub.state.audio = await asyncio.to_thread(audio.get_state)
+
+        async def smtc_poller():
+            last_dump: dict | None = None
+            while True:
+                if not hub.state.extension_connected and hub.clients:
+                    smtc = await read_smtc_state()
+                    dump = smtc.model_dump()
+                    if dump != last_dump:
+                        last_dump = dump
+                        hub.state.media = smtc
+                        await hub.broadcast_clients({"type": "state:media", "payload": dump})
+                else:
+                    last_dump = None
+                await asyncio.sleep(2.0)
+
+        asyncio.create_task(smtc_poller())
+
+    app = create_app(
+        cfg,
+        system_handler=handle_system_action,
+        loupe_provider=loupe_provider,
+        startup_hook=on_startup,
+    )
+    app_ref["app"] = app
+
+    ip = get_lan_ip()
+    pair_url = build_pairing_url(ip, cfg.port, cfg.device_token)
+    print(f"LANController running -> {pair_url}")
+    if open_qr:
+        open_pairing_qr_page(cfg)
+
+    uv_config = uvicorn.Config(app, host=cfg.host, port=cfg.port, log_level="warning")
+    server = uvicorn.Server(uv_config)
+
+    tray_icon = start_tray(cfg, on_quit=lambda: setattr(server, "should_exit", True))
+    threading.Thread(target=tray_icon.run, daemon=True).start()
+    server.run()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="LANController PC Engine")
+    parser.add_argument("--qr", action="store_true", help="Open QR pairing page in browser on startup")
+    args = parser.parse_args()
+    run_server(open_qr=args.qr)
