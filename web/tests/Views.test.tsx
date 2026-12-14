@@ -51,7 +51,7 @@ describe("TrackpadView, TabsView and SystemView", () => {
     expect(send).not.toHaveBeenCalledWith("input:mouse_click", expect.anything());
   });
 
-  it("switches and opens Opera tabs and toggles Opera/Desktop visibility sections", () => {
+  it("focuses Opera on header click, switches Opera tabs, and collapses sections without duplicate Eye toggle", () => {
     const send = vi.fn();
     render(
       <TabsView
@@ -70,16 +70,17 @@ describe("TrackpadView, TabsView and SystemView", () => {
         popupCount={0}
         showOperaTabs={true}
         showDesktopWindows={true}
-        onToggleShowOpera={vi.fn()}
-        onToggleShowDesktop={vi.fn()}
         send={send}
         locale="en"
       />,
     );
+    fireEvent.click(screen.getByRole("button", { name: /Opera GX Tabs/i }));
+    expect(send).toHaveBeenCalledWith("system:focus_opera");
     fireEvent.click(screen.getByText("YouTube"));
     expect(send).toHaveBeenCalledWith("tabs:switch", { tabId: 7 });
     fireEvent.click(screen.getByText("Antigravity Workspace"));
     expect(send).toHaveBeenCalledWith("system:window_focus", { hwnd: 99 });
+    expect(screen.queryByRole("button", { name: /Hide/i })).not.toBeInTheDocument();
   });
 
   it("renders SettingsModal and adjusts trackpad sensitivity", () => {
@@ -103,7 +104,7 @@ describe("TrackpadView, TabsView and SystemView", () => {
     expect(onSens).toHaveBeenCalledWith(2.8);
   });
 
-  it("renders ScreenView remote screen controls with FHD, Audio Off default, Mouse mode, Rotate 90, Fill, and Live Keyboard", () => {
+  it("renders ScreenView with Live Keyboard, Mouse Off/Touch/Pad switch, Netflix HUD, and Screen Lock", () => {
     const send = vi.fn();
     render(<ScreenView token="tok" send={send} locale="en" sensitivity={2.0} />);
     expect(screen.getByText(/Live Screen/i)).toBeInTheDocument();
@@ -118,15 +119,23 @@ describe("TrackpadView, TabsView and SystemView", () => {
     fireEvent.keyDown(kb, { key: "Enter" });
     expect(send).toHaveBeenCalledWith("input:hotkey", { keys: ["enter"] });
 
-    const modeBtn = screen.getByRole("button", { name: /Touch/i });
-    fireEvent.click(modeBtn);
-    expect(screen.getByRole("button", { name: /Mouse Pad/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Left Click/i })).toBeInTheDocument();
+    // Mouse mode toggle cycles/switches cleanly between Off, Touch, and Pad
+    const mouseBtn = screen.getByRole("button", { name: /Mouse: Touch/i });
+    fireEvent.click(mouseBtn);
+    expect(screen.getByRole("button", { name: /Mouse: Pad/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Mouse: Pad/i }));
+    expect(screen.getByRole("button", { name: /Mouse: Off/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Left Click/i })).not.toBeInTheDocument();
 
+    // Enter Fullscreen -> shows Lock, Rotate 90, Fill
     fireEvent.click(screen.getByRole("button", { name: /Fullscreen/i }));
     expect(screen.getByRole("button", { name: /Exit Full/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Rotate 90/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Fill/i })).toBeInTheDocument();
+    const lockBtn = screen.getByRole("button", { name: /Lock Screen/i });
+    fireEvent.click(lockBtn);
+    expect(screen.getByRole("button", { name: /Unlock Screen/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Rotate 90/i })).not.toBeInTheDocument();
   });
 
   it("triggers sleep timer start", () => {

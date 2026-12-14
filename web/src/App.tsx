@@ -166,8 +166,6 @@ export function App() {
             popupCount={state.popupCount}
             showOperaTabs={showOperaTabs}
             showDesktopWindows={showDesktopWindows}
-            onToggleShowOpera={toggleShowOpera}
-            onToggleShowDesktop={toggleShowDesktop}
             send={send}
             locale={locale}
           />

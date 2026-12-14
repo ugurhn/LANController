@@ -5,11 +5,12 @@ import {
   ArrowsOutSimple,
   CursorClick,
   DeviceRotate,
-  Eye,
-  EyeSlash,
   HandTap,
   Keyboard,
+  Lock,
+  LockOpen,
   MagnifyingGlassPlus,
+  Prohibit,
   SpeakerHigh,
   SpeakerSlash,
 } from "@phosphor-icons/react";
@@ -30,11 +31,42 @@ interface CursorMeta {
   inside: boolean;
 }
 
+type MouseMode = "touch" | "pad" | "off";
+
 const PRESETS = [
   { key: "low", maxWidth: 854, quality: 55 },
   { key: "med", maxWidth: 1280, quality: 72 },
   { key: "high", maxWidth: 1920, quality: 82 },
 ] as const;
+
+function createSilentWavUrl(): string | null {
+  try {
+    const sampleRate = 8000;
+    const samples = 4000; // 0.5s silence in 8-bit unsigned PCM (0x80)
+    const buf = new ArrayBuffer(44 + samples);
+    const v = new DataView(buf);
+    const writeStr = (off: number, s: string) => {
+      for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i));
+    };
+    writeStr(0, "RIFF");
+    v.setUint32(4, 36 + samples, true);
+    writeStr(8, "WAVE");
+    writeStr(12, "fmt ");
+    v.setUint32(16, 16, true);
+    v.setUint16(20, 1, true);
+    v.setUint16(22, 1, true);
+    v.setUint32(24, sampleRate, true);
+    v.setUint32(28, sampleRate, true);
+    v.setUint16(32, 1, true);
+    v.setUint16(34, 8, true);
+    writeStr(36, "data");
+    v.setUint32(40, samples, true);
+    new Uint8Array(buf, 44).fill(0x80);
+    return URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
+  } catch {
+    return null;
+  }
+}
 
 export function ScreenView({
   token,
@@ -57,10 +89,11 @@ export function ScreenView({
   const [fullscreen, setFullscreen] = useState(false);
   const [rotated90, setRotated90] = useState(false);
   const [fillCrop, setFillCrop] = useState(false);
-  const [hudHidden, setHudHidden] = useState(false);
+  const [hudVisible, setHudVisible] = useState(true);
+  const [locked, setLocked] = useState(false);
   const [showFsKeyboard, setShowFsKeyboard] = useState(false);
   const [audioOn, setAudioOn] = useState(false);
-  const [inputMode, setInputMode] = useState<"touch" | "pad">("touch");
+  const [mouseMode, setMouseMode] = useState<MouseMode>("touch");
   const [ripple, setRipple] = useState<{ x: number; y: number; id: number } | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -69,11 +102,14 @@ export function ScreenView({
   const currentMonRef = useRef<MonitorMeta>({ index: 0, left: 0, top: 0, width: 1920, height: 1080 });
   const prevUrlRef = useRef<string | null>(null);
   const wasNativeFsRef = useRef(false);
+  const hudTimerRef = useRef<number | null>(null);
   const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
   const [imgAspect, setImgAspect] = useState<number>(16 / 9);
 
-  // WebAudio playback refs
+  // Audio playback refs
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const silentAudioElRef = useRef<HTMLAudioElement | null>(null);
+  const silentWavUrlRef = useRef<string | null>(null);
   const audioWsRef = useRef<WebSocket | null>(null);
   const audioMetaRef = useRef<{ sampleRate: number; channels: number }>({ sampleRate: 48000, channels: 2 });
   const nextPlayTimeRef = useRef<number>(0);
@@ -93,6 +129,30 @@ export function ScreenView({
   const padRemainder = useRef({ x: 0, y: 0 });
   const lastAbsMoveAt = useRef(0);
 
+  const resetHudAutoHide = useCallback(() => {
+    if (hudTimerRef.current !== null) {
+      window.clearTimeout(hudTimerRef.current);
+      hudTimerRef.current = null;
+    }
+    if (fullscreen && !locked && !showFsKeyboard) {
+      hudTimerRef.current = window.setTimeout(() => {
+        setHudVisible(false);
+      }, 3600);
+    }
+  }, [fullscreen, locked, showFsKeyboard]);
+
+  useEffect(() => {
+    if (fullscreen && hudVisible && !locked && !showFsKeyboard) {
+      resetHudAutoHide();
+    }
+    return () => {
+      if (hudTimerRef.current !== null) {
+        window.clearTimeout(hudTimerRef.current);
+      }
+    };
+  }, [fullscreen, hudVisible, locked, showFsKeyboard, resetHudAutoHide]);
+
+  // Screen WebSocket
   useEffect(() => {
     if (!token) return;
     const preset = PRESETS[presetIdx];
@@ -140,6 +200,23 @@ export function ScreenView({
       }
       audioWsRef.current = null;
     }
+    if (silentAudioElRef.current) {
+      try {
+        silentAudioElRef.current.pause();
+        silentAudioElRef.current.removeAttribute("src");
+      } catch {
+        // ignore
+      }
+      silentAudioElRef.current = null;
+    }
+    if (silentWavUrlRef.current) {
+      try {
+        URL.revokeObjectURL(silentWavUrlRef.current);
+      } catch {
+        // ignore
+      }
+      silentWavUrlRef.current = null;
+    }
     if (audioCtxRef.current) {
       try {
         void audioCtxRef.current.close();
@@ -181,7 +258,10 @@ export function ScreenView({
       if (!ctx || ctx.state === "closed") return;
       if (ctx.state === "suspended") void ctx.resume();
 
-      const pcm = new Int16Array(ev.data as ArrayBuffer);
+      const bufBytes = ev.data as ArrayBuffer;
+      const evenLen = bufBytes.byteLength - (bufBytes.byteLength % 2);
+      if (evenLen <= 0) return;
+      const pcm = new Int16Array(bufBytes, 0, evenLen / 2);
       const { sampleRate, channels } = audioMetaRef.current;
       const frames = Math.floor(pcm.length / channels);
       if (frames <= 0) return;
@@ -212,15 +292,45 @@ export function ScreenView({
   }, [audioOn, token, stopAudioStream]);
 
   const toggleAudio = () => {
+    resetHudAutoHide();
     if (!audioOn) {
+      try {
+        const nav = navigator as Navigator & { audioSession?: { type: string } };
+        if (nav.audioSession) {
+          nav.audioSession.type = "playback";
+        }
+      } catch {
+        // ignore unsupported browser
+      }
+      try {
+        const wavUrl = createSilentWavUrl();
+        if (wavUrl) {
+          silentWavUrlRef.current = wavUrl;
+          const el = document.createElement("audio");
+          el.src = wavUrl;
+          el.loop = true;
+          el.setAttribute("playsinline", "true");
+          el.volume = 0.01;
+          void el.play().catch(() => undefined);
+          silentAudioElRef.current = el;
+        }
+      } catch {
+        // ignore in JSDOM
+      }
+
       const AudioCtor =
         window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (AudioCtor) {
-        let ctx: AudioContext;
+        const ctx = new AudioCtor();
+        // Synchronously play 1 silent frame inside tap gesture to unlock iOS Safari WebAudio
         try {
-          ctx = new AudioCtor({ sampleRate: 48000 });
+          const silentBuf = ctx.createBuffer(1, 1, ctx.sampleRate || 48000);
+          const src = ctx.createBufferSource();
+          src.buffer = silentBuf;
+          src.connect(ctx.destination);
+          src.start(0);
         } catch {
-          ctx = new AudioCtor();
+          // ignore
         }
         void ctx.resume();
         audioCtxRef.current = ctx;
@@ -234,8 +344,9 @@ export function ScreenView({
   const toggleFullscreen = () => {
     const next = !fullscreen;
     setFullscreen(next);
+    setHudVisible(true);
+    setLocked(false);
     if (!next) {
-      setHudHidden(false);
       setRotated90(false);
       setFillCrop(false);
       setShowFsKeyboard(false);
@@ -260,7 +371,8 @@ export function ScreenView({
       if (!document.fullscreenElement && wasNativeFsRef.current) {
         wasNativeFsRef.current = false;
         setFullscreen(false);
-        setHudHidden(false);
+        setHudVisible(true);
+        setLocked(false);
         setRotated90(false);
         setFillCrop(false);
         setShowFsKeyboard(false);
@@ -281,7 +393,12 @@ export function ScreenView({
     });
     ro.observe(stage);
     return () => ro.disconnect();
-  }, [fullscreen, hudHidden, rotated90, fillCrop, showFsKeyboard]);
+  }, [fullscreen, rotated90, fillCrop]);
+
+  const cycleMouseMode = () => {
+    resetHudAutoHide();
+    setMouseMode((m) => (m === "touch" ? "pad" : m === "pad" ? "off" : "touch"));
+  };
 
   const mapNormAndAbs = (clientX: number, clientY: number) => {
     const img = imgRef.current;
@@ -316,17 +433,17 @@ export function ScreenView({
   };
 
   const onSurfacePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (zoom2x) return;
+    if (locked || zoom2x) return;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
-      // ignore iOS Safari capture edge cases
+      // ignore iOS capture quirks
     }
     activeTouches.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (activeTouches.current.size === 1) {
       gestureStart.current = { x: e.clientX, y: e.clientY, moved: false, time: Date.now(), longFired: false };
-      if (inputMode === "touch") {
+      if (mouseMode === "touch") {
         clearLongPress();
         longPressTimerRef.current = window.setTimeout(() => {
           gestureStart.current.longFired = true;
@@ -341,7 +458,7 @@ export function ScreenView({
   };
 
   const onSurfacePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (zoom2x) return;
+    if (locked || zoom2x) return;
     const prev = activeTouches.current.get(e.pointerId);
     if (!prev) return;
     const dx = e.clientX - prev.x;
@@ -353,7 +470,9 @@ export function ScreenView({
         gestureStart.current.moved = true;
         clearLongPress();
       }
-      if (inputMode === "pad") {
+      if (mouseMode === "off") return;
+
+      if (mouseMode === "pad") {
         const pcDx = rotated90 ? dy : dx;
         const pcDy = rotated90 ? -dx : dy;
         padRemainder.current.x += pcDx * sensitivity;
@@ -374,7 +493,7 @@ export function ScreenView({
           send("input:mouse_abs_move", { x: pt.x, y: pt.y });
         }
       }
-    } else if (activeTouches.current.size >= 2) {
+    } else if (activeTouches.current.size >= 2 && mouseMode !== "off") {
       gestureStart.current.moved = true;
       const scrollDelta = rotated90 ? -dx : dy;
       scrollRemainder.current += scrollDelta * 6;
@@ -388,10 +507,18 @@ export function ScreenView({
 
   const onSurfacePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     clearLongPress();
-    if (zoom2x) return;
+    if (locked || zoom2x) return;
     const countBefore = activeTouches.current.size;
     activeTouches.current.delete(e.pointerId);
-    if (countBefore >= 2 && !gestureStart.current.moved && inputMode === "pad") {
+
+    if (mouseMode === "off") {
+      if (activeTouches.current.size === 0 && !gestureStart.current.moved && fullscreen) {
+        setHudVisible((v) => !v);
+      }
+      return;
+    }
+
+    if (countBefore >= 2 && !gestureStart.current.moved && mouseMode === "pad") {
       send("input:mouse_click", { button: "right" });
       return;
     }
@@ -401,7 +528,7 @@ export function ScreenView({
       const now = Date.now();
       const isDouble = now - lastTapRef.current < 260;
       lastTapRef.current = now;
-      if (inputMode === "pad") {
+      if (mouseMode === "pad") {
         send("input:mouse_click", { button: "left", double: isDouble });
       } else {
         const pt = mapNormAndAbs(e.clientX, e.clientY);
@@ -447,143 +574,63 @@ export function ScreenView({
   };
 
   const presetLabels = [t.qualityLow, t.qualityMed, t.qualityHigh];
+  const mouseLabel = mouseMode === "touch" ? t.mouseTouchBtn : mouseMode === "pad" ? t.mousePadBtn : t.mouseOffBtn;
+  const MouseIcon = mouseMode === "pad" ? CursorClick : mouseMode === "touch" ? HandTap : Prohibit;
 
-  const toolbar = (
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex items-center gap-1.5">
-        {!fullscreen && <span className="text-sm font-semibold text-slate-100 mr-1">{t.liveScreenTitle}</span>}
+  const qualityPills = (
+    <div className="flex items-center gap-1.5">
+      {PRESETS.map((p, idx) => (
         <button
+          key={p.key}
           type="button"
-          onClick={toggleAudio}
-          className={`min-h-[34px] px-2.5 rounded-lg text-xs flex items-center gap-1.5 font-medium ${
-            audioOn ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-300 border border-white/10"
+          onClick={() => {
+            resetHudAutoHide();
+            setPresetIdx(idx);
+          }}
+          className={`min-h-[38px] px-2.5 rounded-xl text-xs whitespace-nowrap ${
+            presetIdx === idx ? "bg-[#E11D48] text-white font-medium" : "bg-[#181818] text-slate-300"
           }`}
         >
-          {audioOn ? <SpeakerHigh size={15} weight="fill" /> : <SpeakerSlash size={15} />}
-          {audioOn ? t.screenAudioOn : t.screenAudioOff}
+          {presetLabels[idx]}
         </button>
-        <button
-          type="button"
-          onClick={() => setInputMode((m) => (m === "touch" ? "pad" : "touch"))}
-          className={`min-h-[34px] px-2.5 rounded-lg text-xs flex items-center gap-1.5 font-medium ${
-            inputMode === "pad" ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-300 border border-white/10"
-          }`}
-        >
-          {inputMode === "pad" ? <CursorClick size={15} /> : <HandTap size={15} />}
-          {inputMode === "pad" ? t.screenModePad : t.screenModeTouch}
-        </button>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-1.5">
-        {PRESETS.map((p, idx) => (
-          <button
-            key={p.key}
-            type="button"
-            onClick={() => setPresetIdx(idx)}
-            className={`min-h-[34px] px-2 rounded-lg text-xs ${
-              presetIdx === idx ? "bg-[#E11D48] text-white font-medium" : "bg-[#181818] text-slate-300"
-            }`}
-          >
-            {presetLabels[idx]}
-          </button>
-        ))}
-        <button
-          type="button"
-          onClick={() => setZoom2x((z) => !z)}
-          className={`min-h-[34px] px-2 rounded-lg text-xs flex items-center gap-1 ${
-            zoom2x ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-300"
-          }`}
-        >
-          <MagnifyingGlassPlus size={14} /> 2x
-        </button>
-        {fullscreen && (
-          <>
-            <button
-              type="button"
-              onClick={() => setRotated90((r) => !r)}
-              className={`min-h-[34px] px-2 rounded-lg text-xs flex items-center gap-1 ${
-                rotated90 ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200 border border-white/10"
-              }`}
-            >
-              <DeviceRotate size={15} /> {t.screenRotate90}
-            </button>
-            <button
-              type="button"
-              onClick={() => setFillCrop((f) => !f)}
-              className={`min-h-[34px] px-2 rounded-lg text-xs flex items-center gap-1 ${
-                fillCrop ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200 border border-white/10"
-              }`}
-            >
-              <ArrowsOutSimple size={14} /> {fillCrop ? t.screenFitScreen : t.screenFillCrop}
-            </button>
-            <button
-              type="button"
-              aria-label={t.liveKeyboardLabel}
-              onClick={() => setShowFsKeyboard((v) => !v)}
-              className={`min-h-[34px] px-2 rounded-lg text-xs flex items-center gap-1 ${
-                showFsKeyboard ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200 border border-white/10"
-              }`}
-            >
-              <Keyboard size={15} />
-            </button>
-          </>
-        )}
-        <button
-          type="button"
-          onClick={toggleFullscreen}
-          className="min-h-[34px] px-2.5 rounded-lg text-xs bg-[#181818] text-slate-200 border border-white/10 flex items-center gap-1"
-        >
-          {fullscreen ? <ArrowsIn size={15} /> : <ArrowsOut size={15} />}
-          {fullscreen ? t.screenExitFullscreen : t.screenFullscreen}
-        </button>
-        {fullscreen && (
-          <button
-            type="button"
-            aria-label={t.screenHideHud}
-            onClick={() => setHudHidden(true)}
-            className="min-h-[34px] px-2 rounded-lg text-xs bg-[#181818] text-slate-300"
-          >
-            <EyeSlash size={15} />
-          </button>
-        )}
-      </div>
+      ))}
     </div>
   );
 
-  const mouseActions = (
-    <div className="grid grid-cols-5 gap-1.5">
+  const mouseButtonsRow = mouseMode !== "off" && (
+    <div className="grid grid-cols-5 gap-2">
       <button
         type="button"
         onClick={() => send("input:mouse_click", { button: "left" })}
-        className="min-h-[40px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs"
+        className="min-h-[44px] rounded-xl bg-[#0C0C0D]/90 border border-white/10 text-xs"
       >
         {t.leftClick}
       </button>
       <button
         type="button"
         onClick={() => send("input:mouse_click", { button: "right" })}
-        className="min-h-[40px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs"
+        className="min-h-[44px] rounded-xl bg-[#0C0C0D]/90 border border-white/10 text-xs"
       >
         {t.rightClick}
       </button>
       <button
         type="button"
         onClick={() => send("input:mouse_click", { button: "left", double: true })}
-        className="min-h-[40px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs"
+        className="min-h-[44px] rounded-xl bg-[#0C0C0D]/90 border border-white/10 text-xs"
       >
         {t.screenDoubleClick}
       </button>
       <button
         type="button"
         onClick={() => send("input:scroll", { dy: 240 })}
-        className="min-h-[40px] rounded-xl bg-[#181818] text-xs"
+        className="min-h-[44px] rounded-xl bg-[#181818]/90 text-xs"
       >
         Scroll ↑
       </button>
       <button
         type="button"
         onClick={() => send("input:scroll", { dy: -240 })}
-        className="min-h-[40px] rounded-xl bg-[#181818] text-xs"
+        className="min-h-[44px] rounded-xl bg-[#181818]/90 text-xs"
       >
         Scroll ↓
       </button>
@@ -593,57 +640,23 @@ export function ScreenView({
   return (
     <div
       ref={containerRef}
-      className={
-        fullscreen
-          ? "fixed inset-0 z-50 bg-black flex flex-col justify-between p-1.5 safe-top safe-bottom gap-1.5"
-          : "flex flex-col gap-3"
-      }
+      className={fullscreen ? "fixed inset-0 z-50 bg-black select-none" : "flex flex-col gap-3"}
     >
-      {fullscreen && hudHidden ? (
-        <div className="fixed top-3 right-3 z-50 flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={toggleAudio}
-            className={`min-h-[34px] px-2.5 rounded-full text-xs flex items-center gap-1 backdrop-blur-md ${
-              audioOn ? "bg-[#E11D48]/90 text-white" : "bg-black/70 text-slate-200 border border-white/15"
-            }`}
-          >
-            {audioOn ? <SpeakerHigh size={14} weight="fill" /> : <SpeakerSlash size={14} />}
-          </button>
-          <button
-            type="button"
-            onClick={() => setHudHidden(false)}
-            className="min-h-[34px] px-3 rounded-full text-xs bg-black/70 text-slate-200 border border-white/15 backdrop-blur-md flex items-center gap-1"
-          >
-            <Eye size={14} /> {t.screenShowHud}
-          </button>
-        </div>
-      ) : (
-        toolbar
-      )}
-
-      {!hudHidden && monitors.length > 1 && (
-        <div className="flex gap-2 overflow-x-auto shrink-0">
-          {monitors.map((m) => (
-            <button
-              key={m.index}
-              type="button"
-              onClick={() => setMonitorIdx(m.index)}
-              className={`min-h-[34px] px-3 rounded-lg text-xs shrink-0 ${
-                monitorIdx === m.index ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-300"
-              }`}
-            >
-              {t.monitorLabel} {m.index + 1} ({m.width}×{m.height})
-            </button>
-          ))}
-        </div>
-      )}
-
+      {/* Video Stage */}
       <div
         ref={stageRef}
-        className={`rounded-2xl bg-black border border-white/10 flex items-center justify-center relative ${
-          zoom2x ? "overflow-auto" : "overflow-hidden"
-        } ${fullscreen ? "flex-1 min-h-0 rounded-none border-0" : "h-[44vh] min-h-[220px]"}`}
+        onClick={() => {
+          if (fullscreen && !locked && mouseMode !== "off" && !hudVisible) {
+            setHudVisible(true);
+          }
+        }}
+        className={
+          fullscreen
+            ? `absolute inset-0 bg-black flex items-center justify-center ${zoom2x ? "overflow-auto" : "overflow-hidden"}`
+            : `rounded-2xl bg-black border border-white/10 flex items-center justify-center relative h-[44vh] min-h-[220px] ${
+                zoom2x ? "overflow-auto" : "overflow-hidden"
+              }`
+        }
       >
         {frameUrl ? (
           <div
@@ -667,17 +680,15 @@ export function ScreenView({
                 if (nw > 0 && nh > 0) setImgAspect(nw / nh);
               }}
               onClick={(e) => {
-                if (!zoom2x) return;
+                if (!zoom2x || locked || mouseMode === "off") return;
                 const pt = mapNormAndAbs(e.clientX, e.clientY);
                 send("input:mouse_click_at", { x: pt.x, y: pt.y, button: "left" });
                 triggerRipple(pt.nx, pt.ny);
               }}
               style={zoom2x ? { width: "185vw", maxWidth: "none" } : undefined}
-              className={
-                zoom2x ? "h-auto cursor-crosshair select-none" : "w-full h-full object-fill select-none"
-              }
+              className={zoom2x ? "h-auto cursor-crosshair select-none" : "w-full h-full object-fill select-none"}
             />
-            {cursor.inside && (
+            {mouseMode !== "off" && cursor.inside && (
               <svg
                 aria-hidden="true"
                 viewBox="0 0 24 24"
@@ -706,13 +717,201 @@ export function ScreenView({
         )}
       </div>
 
-      {!hudHidden && (
-        <div className="flex flex-col gap-2 shrink-0">
-          {mouseActions}
-          {(!fullscreen || showFsKeyboard) && (
-            <LiveKeyboardInput send={send} locale={locale} showQuickKeys={!fullscreen} />
+      {/* Normal Mode Controls (cleanly grouped outside Fullscreen) */}
+      {!fullscreen && (
+        <>
+          <div className="flex items-center justify-between gap-2 order-first">
+            <div className="flex items-center gap-2 min-w-0">
+              <span className="text-sm font-semibold text-slate-100 whitespace-nowrap">{t.liveScreenTitle}</span>
+              <button
+                type="button"
+                onClick={toggleAudio}
+                className={`min-h-[40px] px-3 rounded-xl text-xs flex items-center gap-1.5 font-medium whitespace-nowrap ${
+                  audioOn ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-300 border border-white/10"
+                }`}
+              >
+                {audioOn ? <SpeakerHigh size={15} weight="fill" /> : <SpeakerSlash size={15} />}
+                {audioOn ? t.screenAudioOn : t.screenAudioOff}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={toggleFullscreen}
+              className="min-h-[40px] px-3 rounded-xl text-xs bg-[#E11D48] text-white font-medium flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <ArrowsOut size={15} /> {t.screenFullscreen}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={cycleMouseMode}
+                className={`min-h-[38px] px-3 rounded-xl text-xs flex items-center gap-1.5 font-medium whitespace-nowrap ${
+                  mouseMode === "off"
+                    ? "bg-[#181818] text-slate-400 border border-white/10"
+                    : "bg-[#181818] text-slate-100 border border-[#E11D48]/50"
+                }`}
+              >
+                <MouseIcon size={15} /> {mouseLabel}
+              </button>
+              <button
+                type="button"
+                onClick={() => setZoom2x((z) => !z)}
+                className={`min-h-[38px] px-2.5 rounded-xl text-xs flex items-center gap-1 ${
+                  zoom2x ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-300"
+                }`}
+              >
+                <MagnifyingGlassPlus size={14} /> 2x
+              </button>
+            </div>
+            {qualityPills}
+          </div>
+
+          {monitors.length > 1 && (
+            <div className="flex gap-2 overflow-x-auto">
+              {monitors.map((m) => (
+                <button
+                  key={m.index}
+                  type="button"
+                  onClick={() => setMonitorIdx(m.index)}
+                  className={`min-h-[36px] px-3 rounded-xl text-xs shrink-0 ${
+                    monitorIdx === m.index ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-300"
+                  }`}
+                >
+                  {t.monitorLabel} {m.index + 1} ({m.width}×{m.height})
+                </button>
+              ))}
+            </div>
           )}
-        </div>
+
+          {mouseButtonsRow}
+          <LiveKeyboardInput send={send} locale={locale} showQuickKeys />
+        </>
+      )}
+
+      {/* Fullscreen Netflix-Style Overlay HUD */}
+      {fullscreen && (
+        <>
+          {/* Left-edge Lock Pill (always accessible even when locked) */}
+          {(hudVisible || locked) && (
+            <button
+              type="button"
+              aria-label={locked ? t.unlockScreen : t.lockScreen}
+              onClick={() => {
+                setLocked((v) => {
+                  const next = !v;
+                  if (!next) {
+                    setHudVisible(true);
+                  }
+                  return next;
+                });
+              }}
+              className={`fixed left-3 top-1/2 -translate-y-1/2 z-50 min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center backdrop-blur-md border transition-opacity ${
+                locked
+                  ? "bg-black/60 border-[#E11D48]/60 text-[#E11D48] opacity-55 hover:opacity-100"
+                  : "bg-black/75 border-white/15 text-slate-200"
+              }`}
+            >
+              {locked ? <Lock size={20} weight="fill" /> : <LockOpen size={20} />}
+            </button>
+          )}
+
+          {/* Small subtle corner button to summon HUD if Mouse mode steals taps */}
+          {!locked && !hudVisible && mouseMode !== "off" && (
+            <button
+              type="button"
+              aria-label={t.screenShowHud}
+              onClick={() => setHudVisible(true)}
+              className="fixed top-3 right-3 z-50 min-h-[40px] px-3 rounded-full bg-black/55 border border-white/15 text-xs text-slate-200 backdrop-blur-md"
+            >
+              {t.screenShowHud}
+            </button>
+          )}
+
+          {!locked && hudVisible && (
+            <>
+              <div className="fixed top-3 inset-x-3 z-50 flex flex-wrap items-center justify-between gap-2 bg-black/75 backdrop-blur-md border border-white/10 rounded-2xl p-2 safe-top">
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={toggleFullscreen}
+                    className="min-h-[40px] px-3 rounded-xl text-xs bg-[#181818] text-slate-100 flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <ArrowsIn size={15} /> {t.screenExitFullscreen}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetHudAutoHide();
+                      setRotated90((r) => !r);
+                    }}
+                    className={`min-h-[40px] px-3 rounded-xl text-xs flex items-center gap-1.5 whitespace-nowrap ${
+                      rotated90 ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200"
+                    }`}
+                  >
+                    <DeviceRotate size={15} /> {t.screenRotate90}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetHudAutoHide();
+                      setFillCrop((f) => !f);
+                    }}
+                    className={`min-h-[40px] px-3 rounded-xl text-xs flex items-center gap-1.5 whitespace-nowrap ${
+                      fillCrop ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200"
+                    }`}
+                  >
+                    <ArrowsOutSimple size={15} /> {fillCrop ? t.screenFitScreen : t.screenFillCrop}
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={toggleAudio}
+                  className={`min-h-[40px] px-3 rounded-xl text-xs flex items-center gap-1.5 font-medium whitespace-nowrap ${
+                    audioOn ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200"
+                  }`}
+                >
+                  {audioOn ? <SpeakerHigh size={15} weight="fill" /> : <SpeakerSlash size={15} />}
+                  {audioOn ? t.screenAudioOn : t.screenAudioOff}
+                </button>
+              </div>
+
+              <div className="fixed bottom-3 inset-x-3 z-50 flex flex-col gap-2 bg-black/75 backdrop-blur-md border border-white/10 rounded-2xl p-2 safe-bottom">
+                {showFsKeyboard && <LiveKeyboardInput send={send} locale={locale} showQuickKeys={false} />}
+                {mouseButtonsRow}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={cycleMouseMode}
+                      className={`min-h-[40px] px-3 rounded-xl text-xs flex items-center gap-1.5 font-medium whitespace-nowrap ${
+                        mouseMode === "off"
+                          ? "bg-[#181818] text-slate-400"
+                          : "bg-[#181818] text-slate-100 border border-[#E11D48]/50"
+                      }`}
+                    >
+                      <MouseIcon size={15} /> {mouseLabel}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={t.liveKeyboardLabel}
+                      onClick={() => setShowFsKeyboard((k) => !k)}
+                      className={`min-w-[40px] min-h-[40px] px-2.5 rounded-xl text-xs flex items-center justify-center ${
+                        showFsKeyboard ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200"
+                      }`}
+                    >
+                      <Keyboard size={16} />
+                    </button>
+                  </div>
+                  {qualityPills}
+                </div>
+              </div>
+            </>
+          )}
+        </>
       )}
     </div>
   );
