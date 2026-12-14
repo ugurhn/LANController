@@ -242,6 +242,8 @@ def create_app(
         if assets_dir.exists():
             app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
 
+        NO_STORE = {"Cache-Control": "no-store, no-cache, must-revalidate", "Pragma": "no-cache"}
+
         @app.get("/manifest.webmanifest")
         async def serve_manifest(request: Request, token: str = Query("")):
             manifest_path = resolved_static / "manifest.webmanifest"
@@ -249,7 +251,7 @@ def create_app(
             effective = token or request.cookies.get(COOKIE_NAME, "")
             if effective == cfg.device_token:
                 data["start_url"] = f"/?token={cfg.device_token}"
-            return JSONResponse(data, media_type="application/manifest+json")
+            return JSONResponse(data, media_type="application/manifest+json", headers=NO_STORE)
 
         @app.get("/")
         async def serve_index(request: Request, token: str = Query("")):
@@ -257,10 +259,10 @@ def create_app(
             effective = token or request.cookies.get(COOKIE_NAME, "")
             if effective == cfg.device_token:
                 html = html.replace('href="/manifest.webmanifest"', f'href="/manifest.webmanifest?token={cfg.device_token}"')
-                res = HTMLResponse(html)
+                res = HTMLResponse(html, headers=NO_STORE)
                 res.set_cookie(COOKIE_NAME, cfg.device_token, max_age=COOKIE_MAX_AGE, path="/", samesite="lax")
                 return res
-            return HTMLResponse(html)
+            return HTMLResponse(html, headers=NO_STORE)
 
         @app.get("/{full_path:path}")
         async def serve_static_fallback(full_path: str):

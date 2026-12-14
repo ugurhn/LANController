@@ -12,6 +12,7 @@ def test_serves_built_pwa_assets():
     index_res = client.get("/")
     assert index_res.status_code == 200
     assert "LANController" in index_res.text
+    assert "no-store" in index_res.headers.get("cache-control", "")
 
     manifest_res = client.get("/manifest.webmanifest")
     assert manifest_res.status_code == 200

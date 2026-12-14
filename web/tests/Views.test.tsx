@@ -103,18 +103,30 @@ describe("TrackpadView, TabsView and SystemView", () => {
     expect(onSens).toHaveBeenCalledWith(2.8);
   });
 
-  it("renders ScreenView remote screen controls with FHD, Audio Off default, Mouse mode, and Fullscreen", () => {
+  it("renders ScreenView remote screen controls with FHD, Audio Off default, Mouse mode, Rotate 90, Fill, and Live Keyboard", () => {
     const send = vi.fn();
     render(<ScreenView token="tok" send={send} locale="en" sensitivity={2.0} />);
     expect(screen.getByText(/Live Screen/i)).toBeInTheDocument();
     expect(screen.getByText(/Full HD/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Audio Off/i })).toBeInTheDocument();
+    const kb = screen.getByLabelText(/Live Keyboard/i);
+    fireEvent.focus(kb);
+    fireEvent.change(kb, { target: { value: "h" } });
+    expect(send).toHaveBeenCalledWith("input:text", { text: "h" });
+    fireEvent.keyDown(kb, { key: "Backspace" });
+    expect(send).toHaveBeenCalledWith("input:hotkey", { keys: ["backspace"] });
+    fireEvent.keyDown(kb, { key: "Enter" });
+    expect(send).toHaveBeenCalledWith("input:hotkey", { keys: ["enter"] });
+
     const modeBtn = screen.getByRole("button", { name: /Touch/i });
     fireEvent.click(modeBtn);
     expect(screen.getByRole("button", { name: /Mouse Pad/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Left Click/i })).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: /Fullscreen/i }));
     expect(screen.getByRole("button", { name: /Exit Full/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Rotate 90/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Fill/i })).toBeInTheDocument();
   });
 
   it("triggers sleep timer start", () => {

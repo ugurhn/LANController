@@ -2,16 +2,19 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowsIn,
   ArrowsOut,
+  ArrowsOutSimple,
   CursorClick,
+  DeviceRotate,
   Eye,
   EyeSlash,
   HandTap,
+  Keyboard,
   MagnifyingGlassPlus,
-  PaperPlaneRight,
   SpeakerHigh,
   SpeakerSlash,
 } from "@phosphor-icons/react";
 import { getDict, type Locale } from "../i18n";
+import { LiveKeyboardInput } from "./LiveKeyboardInput";
 
 interface MonitorMeta {
   index: number;
@@ -49,14 +52,16 @@ export function ScreenView({
   const [monitors, setMonitors] = useState<MonitorMeta[]>([]);
   const [cursor, setCursor] = useState<CursorMeta>({ x: 0.5, y: 0.5, inside: false });
   const [monitorIdx, setMonitorIdx] = useState(0);
-  const [presetIdx, setPresetIdx] = useState(2); // Default Full HD
+  const [presetIdx, setPresetIdx] = useState(2);
   const [zoom2x, setZoom2x] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
+  const [rotated90, setRotated90] = useState(false);
+  const [fillCrop, setFillCrop] = useState(false);
   const [hudHidden, setHudHidden] = useState(false);
-  const [audioOn, setAudioOn] = useState(false); // Starts OFF by default
+  const [showFsKeyboard, setShowFsKeyboard] = useState(false);
+  const [audioOn, setAudioOn] = useState(false);
   const [inputMode, setInputMode] = useState<"touch" | "pad">("touch");
   const [ripple, setRipple] = useState<{ x: number; y: number; id: number } | null>(null);
-  const [text, setText] = useState("");
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -86,8 +91,8 @@ export function ScreenView({
   const lastTapRef = useRef<number>(0);
   const scrollRemainder = useRef(0);
   const padRemainder = useRef({ x: 0, y: 0 });
+  const lastAbsMoveAt = useRef(0);
 
-  // Screen WebSocket stream
   useEffect(() => {
     if (!token) return;
     const preset = PRESETS[presetIdx];
@@ -131,7 +136,7 @@ export function ScreenView({
       try {
         audioWsRef.current.close();
       } catch {
-        // ignore close error
+        // ignore
       }
       audioWsRef.current = null;
     }
@@ -139,14 +144,13 @@ export function ScreenView({
       try {
         void audioCtxRef.current.close();
       } catch {
-        // ignore close error
+        // ignore
       }
       audioCtxRef.current = null;
     }
     nextPlayTimeRef.current = 0;
   }, []);
 
-  // Audio WebSocket stream (only connects when audioOn is true)
   useEffect(() => {
     if (!audioOn || !token) {
       stopAudioStream();
@@ -169,16 +173,13 @@ export function ScreenView({
             };
           }
         } catch {
-          // ignore invalid JSON
+          // ignore
         }
         return;
       }
-
       const ctx = audioCtxRef.current;
       if (!ctx || ctx.state === "closed") return;
-      if (ctx.state === "suspended") {
-        void ctx.resume();
-      }
+      if (ctx.state === "suspended") void ctx.resume();
 
       const pcm = new Int16Array(ev.data as ArrayBuffer);
       const { sampleRate, channels } = audioMetaRef.current;
@@ -233,7 +234,12 @@ export function ScreenView({
   const toggleFullscreen = () => {
     const next = !fullscreen;
     setFullscreen(next);
-    if (!next) setHudHidden(false);
+    if (!next) {
+      setHudHidden(false);
+      setRotated90(false);
+      setFillCrop(false);
+      setShowFsKeyboard(false);
+    }
     const el = containerRef.current;
     try {
       if (next && el?.requestFullscreen && !document.fullscreenElement) {
@@ -245,7 +251,7 @@ export function ScreenView({
         void document.exitFullscreen().catch(() => undefined);
       }
     } catch {
-      // iPhone Safari relies on CSS fixed inset-0 fullscreen
+      // iPhone Safari relies on fixed inset-0
     }
   };
 
@@ -255,6 +261,9 @@ export function ScreenView({
         wasNativeFsRef.current = false;
         setFullscreen(false);
         setHudHidden(false);
+        setRotated90(false);
+        setFillCrop(false);
+        setShowFsKeyboard(false);
       }
     };
     document.addEventListener("fullscreenchange", onFsChange);
@@ -272,15 +281,17 @@ export function ScreenView({
     });
     ro.observe(stage);
     return () => ro.disconnect();
-  }, [fullscreen]);
+  }, [fullscreen, hudHidden, rotated90, fillCrop, showFsKeyboard]);
 
   const mapNormAndAbs = (clientX: number, clientY: number) => {
     const img = imgRef.current;
     const mon = currentMonRef.current;
     if (!img) return { nx: 0.5, ny: 0.5, x: mon.left, y: mon.top };
     const r = img.getBoundingClientRect();
-    const nx = Math.max(0, Math.min(1, (clientX - r.left) / Math.max(1, r.width)));
-    const ny = Math.max(0, Math.min(1, (clientY - r.top) / Math.max(1, r.height)));
+    const vx = Math.max(0, Math.min(1, (clientX - r.left) / Math.max(1, r.width)));
+    const vy = Math.max(0, Math.min(1, (clientY - r.top) / Math.max(1, r.height)));
+    const nx = rotated90 ? vy : vx;
+    const ny = rotated90 ? 1 - vx : vy;
     return {
       nx,
       ny,
@@ -306,7 +317,11 @@ export function ScreenView({
 
   const onSurfacePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (zoom2x) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore iOS Safari capture edge cases
+    }
     activeTouches.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (activeTouches.current.size === 1) {
@@ -334,13 +349,15 @@ export function ScreenView({
     activeTouches.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (activeTouches.current.size === 1) {
-      if (Math.hypot(e.clientX - gestureStart.current.x, e.clientY - gestureStart.current.y) > 7) {
+      if (Math.hypot(e.clientX - gestureStart.current.x, e.clientY - gestureStart.current.y) > 6) {
         gestureStart.current.moved = true;
         clearLongPress();
       }
       if (inputMode === "pad") {
-        padRemainder.current.x += dx * sensitivity;
-        padRemainder.current.y += dy * sensitivity;
+        const pcDx = rotated90 ? dy : dx;
+        const pcDy = rotated90 ? -dx : dy;
+        padRemainder.current.x += pcDx * sensitivity;
+        padRemainder.current.y += pcDy * sensitivity;
         const sendX = Math.trunc(padRemainder.current.x);
         const sendY = Math.trunc(padRemainder.current.y);
         if (sendX !== 0 || sendY !== 0) {
@@ -348,10 +365,19 @@ export function ScreenView({
           padRemainder.current.y -= sendY;
           send("input:mouse_move", { dx: sendX, dy: sendY });
         }
+      } else if (gestureStart.current.moved) {
+        const pt = mapNormAndAbs(e.clientX, e.clientY);
+        setCursor({ x: pt.nx, y: pt.ny, inside: true });
+        const now = Date.now();
+        if (now - lastAbsMoveAt.current >= 28) {
+          lastAbsMoveAt.current = now;
+          send("input:mouse_abs_move", { x: pt.x, y: pt.y });
+        }
       }
     } else if (activeTouches.current.size >= 2) {
       gestureStart.current.moved = true;
-      scrollRemainder.current += dy * 6;
+      const scrollDelta = rotated90 ? -dx : dy;
+      scrollRemainder.current += scrollDelta * 6;
       const sendScroll = Math.trunc(scrollRemainder.current);
       if (Math.abs(sendScroll) >= 30) {
         scrollRemainder.current -= sendScroll;
@@ -385,6 +411,41 @@ export function ScreenView({
     }
   };
 
+  const computeStageBoxStyle = () => {
+    if (zoom2x || stageSize.w <= 0 || stageSize.h <= 0) return undefined;
+    const ratio = imgAspect || 16 / 9;
+    const targetW = rotated90 ? stageSize.h : stageSize.w;
+    const targetH = rotated90 ? stageSize.w : stageSize.h;
+
+    let boxW: number;
+    let boxH: number;
+    if (fillCrop) {
+      const byW_h = Math.round(targetW / ratio);
+      if (byW_h >= targetH) {
+        boxW = targetW;
+        boxH = byW_h;
+      } else {
+        boxW = Math.round(targetH * ratio);
+        boxH = targetH;
+      }
+    } else {
+      const byW_h = Math.round(targetW / ratio);
+      if (byW_h <= targetH) {
+        boxW = targetW;
+        boxH = byW_h;
+      } else {
+        boxW = Math.round(targetH * ratio);
+        boxH = targetH;
+      }
+    }
+    return {
+      width: boxW,
+      height: boxH,
+      flexShrink: 0,
+      transform: rotated90 ? "rotate(90deg)" : undefined,
+    } as const;
+  };
+
   const presetLabels = [t.qualityLow, t.qualityMed, t.qualityHigh];
 
   const toolbar = (
@@ -394,7 +455,7 @@ export function ScreenView({
         <button
           type="button"
           onClick={toggleAudio}
-          className={`min-h-[36px] px-2.5 rounded-lg text-xs flex items-center gap-1.5 font-medium ${
+          className={`min-h-[34px] px-2.5 rounded-lg text-xs flex items-center gap-1.5 font-medium ${
             audioOn ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-300 border border-white/10"
           }`}
         >
@@ -404,7 +465,7 @@ export function ScreenView({
         <button
           type="button"
           onClick={() => setInputMode((m) => (m === "touch" ? "pad" : "touch"))}
-          className={`min-h-[36px] px-2.5 rounded-lg text-xs flex items-center gap-1.5 font-medium ${
+          className={`min-h-[34px] px-2.5 rounded-lg text-xs flex items-center gap-1.5 font-medium ${
             inputMode === "pad" ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-300 border border-white/10"
           }`}
         >
@@ -413,13 +474,13 @@ export function ScreenView({
         </button>
       </div>
 
-      <div className="flex items-center gap-1.5">
+      <div className="flex flex-wrap items-center gap-1.5">
         {PRESETS.map((p, idx) => (
           <button
             key={p.key}
             type="button"
             onClick={() => setPresetIdx(idx)}
-            className={`min-h-[36px] px-2.5 rounded-lg text-xs ${
+            className={`min-h-[34px] px-2 rounded-lg text-xs ${
               presetIdx === idx ? "bg-[#E11D48] text-white font-medium" : "bg-[#181818] text-slate-300"
             }`}
           >
@@ -429,16 +490,48 @@ export function ScreenView({
         <button
           type="button"
           onClick={() => setZoom2x((z) => !z)}
-          className={`min-h-[36px] px-2 rounded-lg text-xs flex items-center gap-1 ${
+          className={`min-h-[34px] px-2 rounded-lg text-xs flex items-center gap-1 ${
             zoom2x ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-300"
           }`}
         >
           <MagnifyingGlassPlus size={14} /> 2x
         </button>
+        {fullscreen && (
+          <>
+            <button
+              type="button"
+              onClick={() => setRotated90((r) => !r)}
+              className={`min-h-[34px] px-2 rounded-lg text-xs flex items-center gap-1 ${
+                rotated90 ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200 border border-white/10"
+              }`}
+            >
+              <DeviceRotate size={15} /> {t.screenRotate90}
+            </button>
+            <button
+              type="button"
+              onClick={() => setFillCrop((f) => !f)}
+              className={`min-h-[34px] px-2 rounded-lg text-xs flex items-center gap-1 ${
+                fillCrop ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200 border border-white/10"
+              }`}
+            >
+              <ArrowsOutSimple size={14} /> {fillCrop ? t.screenFitScreen : t.screenFillCrop}
+            </button>
+            <button
+              type="button"
+              aria-label={t.liveKeyboardLabel}
+              onClick={() => setShowFsKeyboard((v) => !v)}
+              className={`min-h-[34px] px-2 rounded-lg text-xs flex items-center gap-1 ${
+                showFsKeyboard ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200 border border-white/10"
+              }`}
+            >
+              <Keyboard size={15} />
+            </button>
+          </>
+        )}
         <button
           type="button"
           onClick={toggleFullscreen}
-          className="min-h-[36px] px-2.5 rounded-lg text-xs bg-[#181818] text-slate-200 border border-white/10 flex items-center gap-1"
+          className="min-h-[34px] px-2.5 rounded-lg text-xs bg-[#181818] text-slate-200 border border-white/10 flex items-center gap-1"
         >
           {fullscreen ? <ArrowsIn size={15} /> : <ArrowsOut size={15} />}
           {fullscreen ? t.screenExitFullscreen : t.screenFullscreen}
@@ -448,7 +541,7 @@ export function ScreenView({
             type="button"
             aria-label={t.screenHideHud}
             onClick={() => setHudHidden(true)}
-            className="min-h-[36px] px-2 rounded-lg text-xs bg-[#181818] text-slate-300"
+            className="min-h-[34px] px-2 rounded-lg text-xs bg-[#181818] text-slate-300"
           >
             <EyeSlash size={15} />
           </button>
@@ -462,35 +555,35 @@ export function ScreenView({
       <button
         type="button"
         onClick={() => send("input:mouse_click", { button: "left" })}
-        className="min-h-[42px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs"
+        className="min-h-[40px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs"
       >
         {t.leftClick}
       </button>
       <button
         type="button"
         onClick={() => send("input:mouse_click", { button: "right" })}
-        className="min-h-[42px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs"
+        className="min-h-[40px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs"
       >
         {t.rightClick}
       </button>
       <button
         type="button"
         onClick={() => send("input:mouse_click", { button: "left", double: true })}
-        className="min-h-[42px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs"
+        className="min-h-[40px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs"
       >
         {t.screenDoubleClick}
       </button>
       <button
         type="button"
         onClick={() => send("input:scroll", { dy: 240 })}
-        className="min-h-[42px] rounded-xl bg-[#181818] text-xs"
+        className="min-h-[40px] rounded-xl bg-[#181818] text-xs"
       >
         Scroll ↑
       </button>
       <button
         type="button"
         onClick={() => send("input:scroll", { dy: -240 })}
-        className="min-h-[42px] rounded-xl bg-[#181818] text-xs"
+        className="min-h-[40px] rounded-xl bg-[#181818] text-xs"
       >
         Scroll ↓
       </button>
@@ -502,7 +595,7 @@ export function ScreenView({
       ref={containerRef}
       className={
         fullscreen
-          ? "fixed inset-0 z-50 bg-black flex flex-col justify-between p-2 safe-top safe-bottom gap-2"
+          ? "fixed inset-0 z-50 bg-black flex flex-col justify-between p-1.5 safe-top safe-bottom gap-1.5"
           : "flex flex-col gap-3"
       }
     >
@@ -548,9 +641,9 @@ export function ScreenView({
 
       <div
         ref={stageRef}
-        className={`rounded-2xl bg-[#0C0C0D] border border-white/10 flex items-center justify-center relative ${
+        className={`rounded-2xl bg-black border border-white/10 flex items-center justify-center relative ${
           zoom2x ? "overflow-auto" : "overflow-hidden"
-        } ${fullscreen ? "flex-1 min-h-0" : "h-[46vh] min-h-[220px]"}`}
+        } ${fullscreen ? "flex-1 min-h-0 rounded-none border-0" : "h-[44vh] min-h-[220px]"}`}
       >
         {frameUrl ? (
           <div
@@ -558,16 +651,7 @@ export function ScreenView({
             onPointerMove={onSurfacePointerMove}
             onPointerUp={onSurfacePointerUp}
             onPointerCancel={onSurfacePointerUp}
-            style={
-              !zoom2x && stageSize.w > 0 && stageSize.h > 0
-                ? (() => {
-                    const ratio = imgAspect || 16 / 9;
-                    const byW = { width: stageSize.w, height: Math.round(stageSize.w / ratio) };
-                    if (byW.height <= stageSize.h) return byW;
-                    return { width: Math.round(stageSize.h * ratio), height: stageSize.h };
-                  })()
-                : undefined
-            }
+            style={computeStageBoxStyle()}
             className={`relative inline-flex items-center justify-center ${
               zoom2x ? "touch-auto" : "touch-none"
             } select-none`}
@@ -590,9 +674,7 @@ export function ScreenView({
               }}
               style={zoom2x ? { width: "185vw", maxWidth: "none" } : undefined}
               className={
-                zoom2x
-                  ? "h-auto cursor-crosshair select-none"
-                  : "w-full h-full object-fill select-none"
+                zoom2x ? "h-auto cursor-crosshair select-none" : "w-full h-full object-fill select-none"
               }
             />
             {cursor.inside && (
@@ -627,33 +709,8 @@ export function ScreenView({
       {!hudHidden && (
         <div className="flex flex-col gap-2 shrink-0">
           {mouseActions}
-          {!fullscreen && (
-            <div className="flex gap-2">
-              <input
-                value={text}
-                onChange={(e) => setText(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && text) {
-                    send("input:paste_prompt", { text, submit: true });
-                    setText("");
-                  }
-                }}
-                placeholder={t.promptPlaceholder}
-                className="flex-1 min-h-[44px] px-3 rounded-xl bg-[#0C0C0D] border border-white/10 text-sm"
-              />
-              <button
-                type="button"
-                aria-label={t.sendPromptAria}
-                onClick={() => {
-                  if (!text) return;
-                  send("input:paste_prompt", { text, submit: true });
-                  setText("");
-                }}
-                className="min-w-[46px] min-h-[44px] rounded-xl bg-[#E11D48] text-white flex items-center justify-center"
-              >
-                <PaperPlaneRight size={18} weight="fill" />
-              </button>
-            </div>
+          {(!fullscreen || showFsKeyboard) && (
+            <LiveKeyboardInput send={send} locale={locale} showQuickKeys={!fullscreen} />
           )}
         </div>
       )}

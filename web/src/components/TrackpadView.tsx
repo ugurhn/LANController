@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { LiveKeyboardInput } from "./LiveKeyboardInput";
 import {
   ArrowDown,
   ArrowLeft,
@@ -183,6 +184,8 @@ export function TrackpadView({
           <MagnifyingGlassPlus size={16} /> {t.loupe}
         </button>
       </div>
+
+      <LiveKeyboardInput send={send} locale={locale} showQuickKeys={false} />
 
       <div className="rounded-2xl bg-[#0C0C0D] border border-white/10 p-3 flex flex-col gap-2">
         <textarea
