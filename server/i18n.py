@@ -26,6 +26,7 @@ def detect_lang(locale_str: str | None = None) -> str:
 _STRINGS: dict[str, dict[str, str]] = {
     "tr": {
         "tray_pair": "Telefondan Bağlan (QR)",
+        "tray_ext_guide": "Tarayıcı Eklentisi Rehberi",
         "tray_reset": "PIN Sıfırla & Yeni QR",
         "tray_quit": "Çıkış",
         "qr_title": "iPhone ile Bağlan",
@@ -33,6 +34,7 @@ _STRINGS: dict[str, dict[str, str]] = {
     },
     "en": {
         "tray_pair": "Pair Phone (QR)",
+        "tray_ext_guide": "Browser Extension Guide",
         "tray_reset": "Reset PIN & New QR",
         "tray_quit": "Quit",
         "qr_title": "Connect with iPhone",

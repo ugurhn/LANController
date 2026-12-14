@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$AutoStart,
     [switch]$NoPrompt,
     [switch]$SkipDirPrompt,
@@ -28,9 +28,20 @@ $M = if ($IsTR) {
         AskAutoStart = "[6/6] Sistem acilinca LANController arka planda otomatik baslatilsin mi? (E/H)"
         AutoStartOk = "Otomatik baslatma aktif edildi."
         Done = "Kurulum tamamlandi!"
-        ExtClip = "Opera GX eklenti klasoru panoya kopyalandi:"
-        ExtHint = "Opera GX -> opera://extensions -> Gelistirici Modu -> Paketlenmemis oge yukle"
+        ExtBoxTitle = "=== SON ADIM: TARAYICI EKLENTISINI YUKLEME (10 SN) ==="
+        ExtStep1 = "1. Acilan Opera GX'te sag ustten 'Gelistirici Modu'nu acin."
+        ExtStep2 = "2. Sol ustten 'Paketlenmemis oge yukle' butonuna basin."
+        ExtStep3 = "3. Panoya kopyalanan yolu Ctrl+V ile yapistirip 'Klasor Sec' deyin:"
         AskLaunch = "Simdi LANController'i baslatip iPhone QR ekranini acalim mi? (E/H)"
+        PressEnter = "Devam etmek icin Enter'a basin..."
+        GuideTitle = "Opera GX Eklenti Kurulumu (3 Adım)"
+        GuideSteps = @(
+            "Diğer sekmedeki <code>opera://extensions</code> sayfasına geçin ve sağ üstten <b>Geliştirici Modu (Developer Mode)</b> anahtarını açın.",
+            "Sol üstten <b>Paketlenmemiş öğe yükle (Load unpacked)</b> butonuna tıklayın.",
+            "Klasör penceresinde adres çubuğuna <b>Ctrl + V</b> ile aşağıdaki yolu yapıştırıp <b>Klasör Seç</b> deyin."
+        )
+        GuideCopy = "Yolu Kopyala"
+        GuideCopied = "Kopyalandı!"
     }
 } else {
     @{
@@ -51,9 +62,20 @@ $M = if ($IsTR) {
         AskAutoStart = "[6/6] Auto-start LANController in background when Windows boots? (Y/N)"
         AutoStartOk = "Startup auto-launch enabled."
         Done = "Installation complete!"
-        ExtClip = "Browser extension folder copied to clipboard:"
-        ExtHint = "Opera GX -> opera://extensions -> Developer Mode -> Load unpacked"
+        ExtBoxTitle = "=== FINAL STEP: LOAD BROWSER EXTENSION (10 SEC) ==="
+        ExtStep1 = "1. In Opera GX, turn ON 'Developer mode' (top right)."
+        ExtStep2 = "2. Click 'Load unpacked' (top left)."
+        ExtStep3 = "3. Paste the copied path with Ctrl+V and click 'Select Folder':"
         AskLaunch = "Start LANController now and open the iPhone QR pairing screen? (Y/N)"
+        PressEnter = "Press Enter to finish..."
+        GuideTitle = "Opera GX Extension Setup (3 Steps)"
+        GuideSteps = @(
+            "Switch to the <code>opera://extensions</code> tab and turn ON <b>Developer mode</b> (top right).",
+            "Click <b>Load unpacked</b> (top left).",
+            "Paste the copied folder path below with <b>Ctrl + V</b> and click <b>Select Folder</b>."
+        )
+        GuideCopy = "Copy Path"
+        GuideCopied = "Copied!"
     }
 }
 
@@ -180,14 +202,44 @@ if (Test-Path $ExtDist) {
     Set-Clipboard -Value $ExtDist
     Write-Host ""
     Write-Host "$($M.Done) ($InstallDir)" -ForegroundColor Green
-    Write-Host $M.ExtClip -ForegroundColor Cyan
-    Write-Host "  $ExtDist"
-    Write-Host $M.ExtHint
-    $OperaGxExe = Join-Path $env:LOCALAPPDATA "Programs\Opera GX\opera.exe"
-    $OperaExe = Join-Path $env:LOCALAPPDATA "Programs\Opera\opera.exe"
-    $TargetBrowser = if (Test-Path $OperaGxExe) { $OperaGxExe } elseif (Test-Path $OperaExe) { $OperaExe } else { $null }
-    if ($TargetBrowser -and -not $NoPrompt) {
-        Start-Process -FilePath $TargetBrowser -ArgumentList "opera://extensions"
+    Write-Host ""
+    Write-Host $M.ExtBoxTitle -ForegroundColor Yellow
+    Write-Host $M.ExtStep1
+    Write-Host $M.ExtStep2
+    Write-Host $M.ExtStep3
+    Write-Host "  $ExtDist" -ForegroundColor Cyan
+    Write-Host ""
+
+    if (-not $NoPrompt) {
+        $htmlLang = if ($IsTR) { "tr" } else { "en" }
+        $stepsHtml = ($M.GuideSteps | ForEach-Object { "<li>$_</li>" }) -join ""
+        $guideHtml = @"
+<!doctype html><html lang="$htmlLang"><head><meta charset="utf-8"><title>$($M.GuideTitle)</title>
+<style>body{background:#000;color:#f8fafc;font-family:Inter,system-ui,sans-serif;max-width:680px;margin:48px auto;padding:24px;line-height:1.6}
+.card{background:#0c0c0d;border:1px solid #27272a;border-radius:16px;padding:24px}h1{color:#e11d48;margin-top:0}
+ol{padding-left:20px}li{margin:14px 0}
+.path-box{display:flex;gap:10px;align-items:center;background:#181818;padding:12px 14px;border-radius:12px;margin-top:16px}
+.path-box code{flex:1;color:#fb7185;word-break:break-all;font-size:13px}
+button{background:#e11d48;color:#fff;border:none;padding:10px 16px;border-radius:10px;cursor:pointer;font-weight:600}</style></head>
+<body><div class="card"><h1>$($M.GuideTitle)</h1><ol>$stepsHtml</ol>
+<div class="path-box"><code id="p">$ExtDist</code>
+<button onclick="navigator.clipboard.writeText(document.getElementById('p').textContent);this.textContent='$($M.GuideCopied)'">$($M.GuideCopy)</button></div>
+</div></body></html>
+"@
+        $GuideFile = Join-Path $env:TEMP "lancontroller-ext-guide.html"
+        Set-Content -Path $GuideFile -Value $guideHtml -Encoding UTF8
+        $GuideUri = ([System.Uri]$GuideFile).AbsoluteUri
+
+        $OperaGxExe = Join-Path $env:LOCALAPPDATA "Programs\Opera GX\opera.exe"
+        $OperaExe = Join-Path $env:LOCALAPPDATA "Programs\Opera\opera.exe"
+        $TargetBrowser = if (Test-Path $OperaGxExe) { $OperaGxExe } elseif (Test-Path $OperaExe) { $OperaExe } else { $null }
+        if ($TargetBrowser) {
+            Start-Process -FilePath $TargetBrowser -ArgumentList "opera://extensions"
+            Start-Sleep -Milliseconds 400
+            Start-Process -FilePath $TargetBrowser -ArgumentList $GuideUri
+        } else {
+            Start-Process $GuideUri
+        }
     }
 }
 
@@ -196,4 +248,5 @@ if (-not $NoPrompt) {
     if ($startNow -match "^[eEyY]") {
         Start-Process -FilePath (Join-Path $InstallDir ".venv\Scripts\pythonw.exe") -ArgumentList "-m server.main --qr" -WorkingDirectory $InstallDir
     }
+    Read-Host $M.PressEnter | Out-Null
 }

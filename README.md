@@ -67,9 +67,13 @@ cd ..
 ```
 
 ### 3. Load the Opera GX Extension (once)
-1. Open `opera://extensions` in Opera GX.
-2. Enable **Developer mode** (top right).
-3. Click **Load unpacked** and select `<repo-folder>\extension\dist`.
+During setup, `Setup.bat` / `install.ps1` copies `<install-dir>\extension\dist` to your clipboard and opens `opera://extensions` alongside a 3-step guide page inside Opera GX:
+1. Enable **Developer mode** (top right).
+2. Click **Load unpacked** (top left).
+3. Paste (`Ctrl+V`) and select `<install-dir>\extension\dist`.
+
+### Uninstall
+Double-click `Uninstall.bat` in the install folder (or **Start Menu → LANController → Uninstall LANController**). It stops background processes, removes shortcuts, startup entries, firewall rules, and optionally removes `%APPDATA%\LANController` and the install folder.
 
 ### 4. Run & Pair iPhone
 * Run `.\run.ps1 -OpenQR` (or double-click `Start-LANController.bat` for console mode / `LANController.vbs` for silent tray mode).

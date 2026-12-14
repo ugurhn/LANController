@@ -20,11 +20,6 @@ if ($Desktop -or $CreateAll) {
 if ($Folder -or $CreateAll) {
     $Destinations += (Join-Path $RepoRoot "LANController.lnk")
 }
-if ($StartMenu) {
-    $ProgramsDir = Join-Path ([Environment]::GetFolderPath("Programs")) "LANController"
-    New-Item -ItemType Directory -Path $ProgramsDir -Force | Out-Null
-    $Destinations += (Join-Path $ProgramsDir "LANController.lnk")
-}
 
 $Shell = New-Object -ComObject WScript.Shell
 foreach ($Dest in $Destinations) {
@@ -37,4 +32,31 @@ foreach ($Dest in $Destinations) {
     $Shortcut.Save()
     $Prefix = if ($IsTR) { "Kisayol olusturuldu:" } else { "Shortcut created:" }
     Write-Host "$Prefix $Dest"
+}
+
+if ($StartMenu) {
+    $ProgramsDir = Join-Path ([Environment]::GetFolderPath("Programs")) "LANController"
+    New-Item -ItemType Directory -Path $ProgramsDir -Force | Out-Null
+
+    $AppLink = Join-Path $ProgramsDir "LANController.lnk"
+    $Sc = $Shell.CreateShortcut($AppLink)
+    $Sc.TargetPath = $Target
+    $Sc.Arguments = "-m server.main"
+    $Sc.WorkingDirectory = $RepoRoot
+    if (Test-Path $Icon) { $Sc.IconLocation = $Icon }
+    $Sc.Description = "LANController - iPhone to Opera GX & Windows Remote"
+    $Sc.Save()
+
+    $UninstallBat = Join-Path $RepoRoot "Uninstall.bat"
+    if (Test-Path $UninstallBat) {
+        $UnLink = Join-Path $ProgramsDir "Uninstall LANController.lnk"
+        $UnSc = $Shell.CreateShortcut($UnLink)
+        $UnSc.TargetPath = $UninstallBat
+        $UnSc.WorkingDirectory = $RepoRoot
+        if (Test-Path $Icon) { $UnSc.IconLocation = $Icon }
+        $UnSc.Description = "Uninstall LANController"
+        $UnSc.Save()
+    }
+    $Prefix = if ($IsTR) { "Baslat Menusu kisayollari:" } else { "Start Menu shortcuts:" }
+    Write-Host "$Prefix $ProgramsDir"
 }
