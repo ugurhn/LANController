@@ -22,14 +22,15 @@ A personal local-network remote controller that turns an iPhone (via Safari "Add
 
 ## Quick Setup (Windows + Opera GX + iPhone)
 
-### Option A: One-Line Installer (Recommended — installs cleanly into `%LOCALAPPDATA%\LANController`)
+### Option A: One-Command Install via Git (Recommended — installs cleanly into `%LOCALAPPDATA%\LANController`)
 ```powershell
-irm https://raw.githubusercontent.com/ugurhn/LANController/main/scripts/bootstrap.ps1 | iex
+git clone https://github.com/ugurhn/LANController.git "$env:LOCALAPPDATA\LANController"; & "$env:LOCALAPPDATA\LANController\scripts\install.ps1"
 ```
 The setup wizard lets you choose the install location, Desktop/Start Menu icons, Windows Firewall rule (`8765`), and optional Windows Startup auto-launch.
 
-### Option B: Clone & Run `Setup.bat`
-Run `Setup.bat` (auto-elevates for the firewall rule, builds if needed, creates shortcuts, and asks whether to enable Windows Startup auto-launch), or install manually:
+### Option B: Download ZIP (No Git Required)
+1. Click **Code → Download ZIP** and extract it anywhere (even `Downloads`).
+2. Double-click `Setup.bat` — it will offer to copy itself cleanly into `%LOCALAPPDATA%\LANController`, install dependencies, configure shortcuts/auto-start, and clean up any manual steps.
 
 ### Prerequisites
 - Windows 10/11
