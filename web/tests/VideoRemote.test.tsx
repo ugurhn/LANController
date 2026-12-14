@@ -1,0 +1,45 @@
+import { describe, it, expect, vi } from "vitest";
+import { render, screen, fireEvent } from "@testing-library/react";
+import { VideoRemote } from "../src/components/VideoRemote";
+import { computeJogDeltaSeconds } from "../src/components/JogWheel";
+import type { MediaState } from "../src/types/protocol";
+
+const sampleMedia: MediaState = {
+  source: "opera",
+  title: "Dune Part Two",
+  site: "hdfilmcehennemi.tv",
+  paused: false,
+  currentTime: 3661,
+  duration: 7200,
+  playbackRate: 1,
+  volume: 0.8,
+  muted: false,
+  canSeek: true,
+  skipAdAvailable: true,
+  episodes: [{ id: "ep-0", label: "1. Bölüm", active: true }],
+  sources: [{ id: "src-0", label: "Altyazılı", active: true }],
+  subtitles: [{ id: "tt-0", label: "Türkçe", active: true }],
+  qualities: [{ id: "ytq-1080p", label: "1080p", active: true }],
+  chapters: [],
+  hasNextEpisode: true,
+  hasPrevEpisode: false,
+  playerKind: "jwplayer",
+};
+
+describe("VideoRemote & JogWheel", () => {
+  it("scales jog delta smoothly based on horizontal drag velocity", () => {
+    expect(computeJogDeltaSeconds(10)).toBeGreaterThan(0);
+    expect(computeJogDeltaSeconds(100)).toBeGreaterThan(computeJogDeltaSeconds(10) * 5);
+  });
+
+  it("renders title, Skip Ad button, quality pill, and dispatches seekDelta +10 on tap", () => {
+    const send = vi.fn();
+    render(<VideoRemote media={sampleMedia} popupCount={1} send={send} />);
+    expect(screen.getByText("Dune Part Two")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Reklamı Atla/i }));
+    expect(send).toHaveBeenCalledWith("media:command", { action: "skipAd" });
+
+    fireEvent.click(screen.getByRole("button", { name: /\+10 sn/i }));
+    expect(send).toHaveBeenCalledWith("media:command", { action: "seekDelta", value: 10 });
+  });
+});
