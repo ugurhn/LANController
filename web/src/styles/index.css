@@ -1,0 +1,34 @@
+@import "tailwindcss";
+
+:root {
+  --bg-oled: #000000;
+  --bg-card: #0c0c0d;
+  --bg-muted: #181818;
+  --accent-red: #e11d48;
+  --text-main: #f8fafc;
+  --text-muted: #94a3b8;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+html,
+body {
+  background-color: var(--bg-oled);
+  color: var(--text-main);
+  font-family: var(--font-sans);
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tabular-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.safe-top {
+  padding-top: max(12px, env(safe-area-inset-top));
+}
+
+.safe-bottom {
+  padding-bottom: max(12px, env(safe-area-inset-bottom));
+}

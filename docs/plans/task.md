@@ -15,6 +15,6 @@
 | 13 | Task 7: Extension Player Arbitrator & Tab/Popup-Ad Guard | Done |
 | 14 | Task 8: Extension Cross-Origin Frame Sensor & Page-World Bridge | Done |
 | 15 | Task 9: Top-Frame Semantic Episode/Source Extractor | Done |
-| 16 | Task 10: iPhone OLED PWA Scaffolding, Tokens & WebSocket Hook | In Progress |
-| 17 | Task 11: PWA Pro Video Remote, JogWheel, Episodes & Eye-Free Mode | Pending |
+| 16 | Task 10: iPhone OLED PWA Scaffolding, Tokens & WebSocket Hook | Done |
+| 17 | Task 11: PWA Pro Video Remote, JogWheel, Episodes & Eye-Free Mode | In Progress |
 | 18 | Task 12: PWA Trackpad + Loupe, Opera Tabs, System View & Build | Pending |
