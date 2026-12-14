@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ControllerSnapshot, WindowInfo } from "../types/protocol";
 
 const TOKEN_KEY = "lc_device_token";
+const INVALIDATED_KEY = "lc_invalidated_token";
 const COOKIE_KEY = "lc_token";
 
 function readCookie(name: string): string {
@@ -23,10 +24,20 @@ export function persistAuthToken(token: string): void {
   }
 }
 
+export function invalidateAuthToken(rejectedToken: string, search: string = window.location.search): void {
+  localStorage.removeItem(TOKEN_KEY);
+  document.cookie = `${COOKIE_KEY}=; Max-Age=0; path=/`;
+  const fromQuery = new URLSearchParams(search).get("token");
+  if (fromQuery === rejectedToken) {
+    localStorage.setItem(INVALIDATED_KEY, rejectedToken);
+  }
+}
+
 export function resolveAuthToken(search: string): string {
   const params = new URLSearchParams(search);
   const fromQuery = params.get("token");
-  if (fromQuery) {
+  const invalidated = localStorage.getItem(INVALIDATED_KEY);
+  if (fromQuery && fromQuery !== invalidated) {
     persistAuthToken(fromQuery);
     return fromQuery;
   }
@@ -76,6 +87,12 @@ export function useControllerSocket() {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
 
+  const handleRejectedAuth = useCallback((badToken: string) => {
+    invalidateAuthToken(badToken);
+    setAuthError(true);
+    setToken("");
+  }, []);
+
   const connect = useCallback(() => {
     if (!token) return;
     if (wsRef.current && wsRef.current.readyState <= WebSocket.OPEN) return;
@@ -91,10 +108,23 @@ export function useControllerSocket() {
       setConnected(false);
       wsRef.current = null;
       if (ev.code === 4403) {
-        localStorage.removeItem(TOKEN_KEY);
-        document.cookie = `${COOKIE_KEY}=; Max-Age=0; path=/`;
-        setAuthError(true);
-        setToken("");
+        handleRejectedAuth(token);
+        return;
+      }
+      if (ev.code === 1006) {
+        void fetch(`/api/auth/check?pin=${encodeURIComponent(token)}`)
+          .then((res) => {
+            if (res.status === 403) {
+              handleRejectedAuth(token);
+              return;
+            }
+            if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
+            reconnectTimerRef.current = window.setTimeout(connect, 900);
+          })
+          .catch(() => {
+            if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
+            reconnectTimerRef.current = window.setTimeout(connect, 1200);
+          });
         return;
       }
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
@@ -113,7 +143,7 @@ export function useControllerSocket() {
       else if (msg.type === "state:windows") setWindows(msg.payload.windows || []);
       else if (msg.type === "state:clipboard") setClipboardText(String(msg.payload.text ?? ""));
     };
-  }, [token]);
+  }, [handleRejectedAuth, token]);
 
   useEffect(() => {
     connect();

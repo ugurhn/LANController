@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from "vitest";
-import { persistAuthToken, resolveAuthToken } from "../src/hooks/useControllerSocket";
+import { invalidateAuthToken, persistAuthToken, resolveAuthToken } from "../src/hooks/useControllerSocket";
 
 describe("PWA Auth Token Persistence", () => {
   beforeEach(() => {
@@ -18,5 +18,15 @@ describe("PWA Auth Token Persistence", () => {
     persistAuthToken("918273");
     localStorage.clear();
     expect(resolveAuthToken("")).toBe("918273");
+  });
+
+  it("ignores stale baked-in Home Screen query token after invalidation and uses new PIN", () => {
+    // Old Home Screen bookmark opens with ?token=111111, which server rejected
+    invalidateAuthToken("111111", "?token=111111");
+    expect(resolveAuthToken("?token=111111")).toBe("");
+
+    // User types new PIN 222222; next Home Screen launch still passes ?token=111111 in start_url
+    persistAuthToken("222222");
+    expect(resolveAuthToken("?token=111111")).toBe("222222");
   });
 });
