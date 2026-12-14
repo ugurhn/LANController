@@ -17,6 +17,18 @@ describe("TrackpadView, TabsView and SystemView", () => {
     expect(send).toHaveBeenCalledWith("input:text", { text: "ğüşiöç film" });
   });
 
+  it("does not fire left click after two-finger interaction on trackpad", () => {
+    const send = vi.fn();
+    render(<TrackpadView token="tok" send={send} />);
+    const pad = screen.getByText(/TRACKPAD/i).parentElement!;
+    pad.setPointerCapture = vi.fn();
+    fireEvent.pointerDown(pad, { pointerId: 1, clientX: 50, clientY: 50 });
+    fireEvent.pointerDown(pad, { pointerId: 2, clientX: 70, clientY: 50 });
+    fireEvent.pointerUp(pad, { pointerId: 2, clientX: 70, clientY: 50 });
+    fireEvent.pointerUp(pad, { pointerId: 1, clientX: 50, clientY: 50 });
+    expect(send).not.toHaveBeenCalledWith("input:mouse_click", expect.anything());
+  });
+
   it("switches and opens Opera tabs", () => {
     const send = vi.fn();
     render(

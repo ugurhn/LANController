@@ -14,6 +14,7 @@ export function TrackpadView({
   const [loupeUrl, setLoupeUrl] = useState<string | null>(null);
 
   const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const hadMultiTouch = useRef(false);
   const movedDist = useRef(0);
   const pendingMove = useRef({ dx: 0, dy: 0 });
   const rafId = useRef<number | null>(null);
@@ -45,6 +46,7 @@ export function TrackpadView({
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId);
           pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          if (pointers.current.size > 1) hadMultiTouch.current = true;
           if (pointers.current.size === 1) movedDist.current = 0;
         }}
         onPointerMove={(e) => {
@@ -57,7 +59,7 @@ export function TrackpadView({
 
           if (pointers.current.size >= 2) {
             if (Math.abs(rawDy) >= 1.5) {
-              send("input:scroll", { dy: Math.round(rawDy * -4) });
+              send("input:scroll", { dy: Math.round(rawDy * -8) });
             }
             return;
           }
@@ -68,12 +70,14 @@ export function TrackpadView({
           if (!rafId.current) rafId.current = requestAnimationFrame(flushMove);
         }}
         onPointerUp={(e) => {
-          const wasSingleTap = pointers.current.size === 1 && movedDist.current < 6;
+          const wasSingleTap = pointers.current.size === 1 && !hadMultiTouch.current && movedDist.current < 6;
           pointers.current.delete(e.pointerId);
+          if (pointers.current.size === 0) hadMultiTouch.current = false;
           if (wasSingleTap) send("input:mouse_click", { button: "left" });
         }}
         onPointerCancel={(e) => {
           pointers.current.delete(e.pointerId);
+          if (pointers.current.size === 0) hadMultiTouch.current = false;
         }}
         className="h-60 rounded-3xl bg-[#0C0C0D] border border-white/10 touch-none flex flex-col items-center justify-center gap-1 text-xs text-slate-500"
       >

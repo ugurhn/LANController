@@ -1,3 +1,5 @@
+import { buildYouTubeQualities, resolveYouTubeQualityTarget } from "./youtube_utils";
+
 interface AnyPlayerWindow extends Window {
   jwplayer?: () => {
     getCaptionsList?: () => Array<{ label?: string }>;
@@ -17,6 +19,17 @@ interface AnyPlayerWindow extends Window {
   };
 }
 
+interface YTMoviePlayer extends HTMLElement {
+  getAvailableQualityLevels?: () => string[];
+  getAvailableQualityLabels?: () => string[];
+  getPlaybackQuality?: () => string;
+  getPlaybackQualityLabel?: () => string;
+  setPlaybackQuality?: (q: string) => void;
+  setPlaybackQualityRange?: (minQ: string, maxQ?: string) => void;
+  getOption?: (mod: string, key: string) => unknown;
+  setOption?: (mod: string, key: string, val: unknown) => void;
+}
+
 const win = window as AnyPlayerWindow;
 
 const SKIP_SELECTOR =
@@ -28,25 +41,78 @@ function isVisible(el: HTMLElement | null): boolean {
   return r.width > 0 && r.height > 0;
 }
 
-function collectBridgeSnapshot() {
-  const ytPlayer = document.getElementById("movie_player") as
-    | (HTMLElement & {
-        getAvailableQualityLabels?: () => string[];
-        getPlaybackQualityLabel?: () => string;
-        setPlaybackQualityRange?: (q: string) => void;
-      })
-    | null;
+function selectYouTubeQualityViaMenu(label: string): void {
+  const gear = document.querySelector<HTMLElement>(".ytp-settings-button");
+  if (!gear) return;
+  gear.click();
+  setTimeout(() => {
+    const items = Array.from(document.querySelectorAll<HTMLElement>(".ytp-settings-menu .ytp-menuitem"));
+    const qualityRow = items.find((item) => {
+      const content = item.querySelector(".ytp-menuitem-content")?.textContent?.trim() || "";
+      return /\d{3,4}p|Auto|Otomatik/i.test(content);
+    });
+    if (!qualityRow) {
+      gear.click();
+      return;
+    }
+    qualityRow.click();
+    setTimeout(() => {
+      const targetNorm = label.toLowerCase().replace(/\s+/g, "");
+      const opts = Array.from(document.querySelectorAll<HTMLElement>(".ytp-quality-menu .ytp-menuitem"));
+      const match = opts.find((opt) => {
+        const txt = (opt.querySelector(".ytp-menuitem-label")?.textContent || opt.textContent || "")
+          .toLowerCase()
+          .replace(/\s+/g, "");
+        return txt.startsWith(targetNorm) || txt.includes(targetNorm);
+      });
+      if (match) {
+        match.click();
+      } else {
+        gear.click();
+      }
+    }, 80);
+  }, 60);
+}
 
+function collectYouTubeSubtitles(ytPlayer: YTMoviePlayer) {
+  const subtitles: Array<{ id: string; label: string; active: boolean }> = [];
+  const ccBtn = document.querySelector<HTMLElement>(".ytp-subtitles-button");
+  if (ccBtn && ccBtn.style.display !== "none") {
+    const pressed = ccBtn.getAttribute("aria-pressed") === "true";
+    subtitles.push({
+      id: "ytcap-toggle",
+      label: pressed ? "Altyazı (Açık)" : "Altyazı (Kapalı)",
+      active: pressed,
+    });
+  }
+  const trackList = ytPlayer.getOption?.("captions", "tracklist");
+  const curTrack = ytPlayer.getOption?.("captions", "track") as { languageCode?: string } | undefined;
+  if (Array.isArray(trackList)) {
+    for (const tr of trackList as Array<{ languageCode?: string; displayName?: string; languageName?: string }>) {
+      if (!tr.languageCode) continue;
+      subtitles.push({
+        id: `ytcap-${tr.languageCode}`,
+        label: tr.displayName || tr.languageName || tr.languageCode,
+        active: Boolean(curTrack?.languageCode && curTrack.languageCode === tr.languageCode),
+      });
+    }
+  }
+  return subtitles;
+}
+
+function collectBridgeSnapshot() {
+  const ytPlayer = document.getElementById("movie_player") as YTMoviePlayer | null;
   const skipBtn = document.querySelector<HTMLElement>(SKIP_SELECTOR);
   const skipAdAvailable = isVisible(skipBtn);
 
   if (ytPlayer) {
-    const qualities = (ytPlayer.getAvailableQualityLabels?.() || []).map((q) => ({
-      id: `ytq-${q}`,
-      label: q,
-      active: ytPlayer.getPlaybackQualityLabel?.() === q,
-    }));
-    return { playerKind: "youtube", qualities, skipAdAvailable };
+    const levels = ytPlayer.getAvailableQualityLevels?.() || [];
+    const labels = ytPlayer.getAvailableQualityLabels?.() || [];
+    const curLevel = ytPlayer.getPlaybackQuality?.() || "";
+    const curLabel = ytPlayer.getPlaybackQualityLabel?.() || "";
+    const qualities = buildYouTubeQualities(levels, labels, curLevel, curLabel);
+    const subtitles = collectYouTubeSubtitles(ytPlayer);
+    return { playerKind: "youtube", qualities, subtitles, skipAdAvailable };
   }
 
   if (typeof win.jwplayer === "function") {
@@ -101,13 +167,36 @@ function collectBridgeSnapshot() {
   return { playerKind: "html5", skipAdAvailable };
 }
 
+function pushSnapshot() {
+  window.postMessage(
+    { source: "lancontroller-page-bridge", type: "snapshot", payload: collectBridgeSnapshot() },
+    "*",
+  );
+}
+
 window.addEventListener("message", (ev) => {
   if (ev.source !== window || ev.data?.source !== "lancontroller-sensor") return;
   const { action, value } = ev.data;
   if (action === "skipAd") {
     document.querySelector<HTMLElement>(SKIP_SELECTOR)?.click();
+  } else if (action === "prepareFocus") {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    const ytPlayer = document.getElementById("movie_player");
+    ytPlayer?.focus?.({ preventScroll: true });
   } else if (action === "setSubtitle" && typeof value === "string") {
-    if (value.startsWith("jwcap-")) {
+    if (value === "ytcap-toggle") {
+      document.querySelector<HTMLElement>(".ytp-subtitles-button")?.click();
+      setTimeout(pushSnapshot, 120);
+    } else if (value.startsWith("ytcap-")) {
+      const lang = value.slice(6);
+      const ytPlayer = document.getElementById("movie_player") as YTMoviePlayer | null;
+      const ccBtn = document.querySelector<HTMLElement>(".ytp-subtitles-button");
+      if (ccBtn && ccBtn.getAttribute("aria-pressed") !== "true") {
+        ccBtn.click();
+      }
+      ytPlayer?.setOption?.("captions", "track", { languageCode: lang });
+      setTimeout(pushSnapshot, 120);
+    } else if (value.startsWith("jwcap-")) {
       win.jwplayer?.().setCurrentCaptions?.(Number(value.slice(6)));
     } else if (value.startsWith("vjs-")) {
       const idx = Number(value.slice(4));
@@ -122,18 +211,21 @@ window.addEventListener("message", (ev) => {
     if (value.startsWith("jwq-")) {
       win.jwplayer?.().setCurrentQuality?.(Number(value.slice(4)));
     } else if (value.startsWith("ytq-")) {
-      const q = value.slice(4);
-      const ytPlayer = document.getElementById("movie_player") as
-        | (HTMLElement & { setPlaybackQualityRange?: (q: string) => void })
-        | null;
-      ytPlayer?.setPlaybackQualityRange?.(q);
+      const { level, label } = resolveYouTubeQualityTarget(value);
+      const ytPlayer = document.getElementById("movie_player") as YTMoviePlayer | null;
+      if (ytPlayer) {
+        ytPlayer.setPlaybackQualityRange?.(level, level);
+        ytPlayer.setPlaybackQuality?.(level);
+        setTimeout(() => {
+          const activeNow = ytPlayer.getPlaybackQuality?.();
+          if (level !== "auto" && activeNow !== level) {
+            selectYouTubeQualityViaMenu(label);
+          }
+          setTimeout(pushSnapshot, 220);
+        }, 120);
+      }
     }
   }
 });
 
-setInterval(() => {
-  window.postMessage(
-    { source: "lancontroller-page-bridge", type: "snapshot", payload: collectBridgeSnapshot() },
-    "*",
-  );
-}, 1000);
+setInterval(pushSnapshot, 1000);

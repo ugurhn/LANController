@@ -34,6 +34,32 @@ export function extractStreamingIntelligence(doc: Document, hostname: string): E
     "a[rel='prev'], link[rel='prev'], .ytp-prev-button",
   );
 
+  if (site.includes("youtube.com")) {
+    const playlistLinks = Array.from(doc.querySelectorAll<HTMLElement>("ytd-playlist-panel-video-renderer a#wc-endpoint"));
+    for (const el of playlistLinks) {
+      const label = (el.querySelector("#video-title")?.textContent || el.textContent || "").replace(/\s+/g, " ").trim();
+      if (!label || seenEpisodes.has(label) || episodes.length >= 40) continue;
+      seenEpisodes.add(label);
+      const id = `ep-${episodes.length}`;
+      const selected = Boolean(el.closest("ytd-playlist-panel-video-renderer[selected]"));
+      episodes.push({ id, label, active: selected, href: el.getAttribute("href") });
+      episodeElements.set(id, el);
+    }
+
+    return {
+      title: doc.title.trim(),
+      site,
+      episodes,
+      sources,
+      hasNextEpisode: Boolean(nextElement),
+      hasPrevEpisode: Boolean(prevElement),
+      nextElement,
+      prevElement,
+      episodeElements,
+      sourceElements,
+    };
+  }
+
   const clickables = Array.from(
     doc.querySelectorAll<HTMLElement>("a, button, [role='tab'], [role='button'], option"),
   );

@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
+from pathlib import Path
+import sys
 import threading
 import uvicorn
 from fastapi import FastAPI
@@ -16,7 +19,21 @@ from server.tray import open_pairing_qr_page, start_tray
 from server.win32_input import Win32Controller
 
 
+def _ensure_headless_streams() -> None:
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    appdata = os.environ.get("APPDATA")
+    log_dir = Path(appdata) / "LANController" if appdata else Path.cwd()
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log_file = open(log_dir / "server.log", "a", encoding="utf-8", buffering=1)
+    if sys.stdout is None:
+        sys.stdout = log_file
+    if sys.stderr is None:
+        sys.stderr = log_file
+
+
 def run_server(open_qr: bool = False) -> None:
+    _ensure_headless_streams()
     cfg = load_or_create_config()
     win32 = Win32Controller()
     audio = WindowsAudioEngine()

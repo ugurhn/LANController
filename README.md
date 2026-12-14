@@ -1,31 +1,74 @@
 # LANController
 
-iPhone Safari PWA üzerinden **Opera GX** (YouTube, Netflix/web player'lar ve gömülü iframe film siteleri dahil) ve **Windows PC**'yi yerel ağda milisaniye gecikmeyle kontrol eden 3 katmanlı uzaktan kumanda sistemi.
+A personal local-network remote controller that turns an iPhone (via Safari "Add to Home Screen") into a low-latency remote for **Opera GX** and **Windows 10/11** — built for controlling movies, YouTube, streaming embeds, mouse/keyboard, and system audio from the couch or bed without installing third-party mobile apps.
 
-## Kurulum (Tek Seferlik)
+> **Note:** I built this tool for my own everyday setup using AI-assisted development, and open-sourced it as-is in case anyone wants a hackable local remote without App Store apps, accounts, or cloud relays.
 
-### 1. Windows Güvenlik Duvarı (Yönetici PowerShell)
+## What It Actually Does
+
+- **Browser Video Control (Opera GX / Chromium MV3):**
+  - Detects `<video>` players even inside nested cross-origin `<iframe>` embeds and open Shadow DOMs.
+  - Filters out tiny trackers and short pre-roll ads via a frame scoring arbitrator.
+  - **YouTube:** Live timeline scrub, variable-speed Jog/Shuttle drag, Skip Ad detection, quality switching (with player menu fallback), subtitle toggle, and next/prev playlist controls.
+  - **Streaming Sites:** Heuristic episode list, source/language tab switching, and one-tap (or optional auto) popup ad-tab closer.
+- **Low-Latency Mouse & Keyboard (Win32 `SendInput`):**
+  - Touchpad with acceleration, Sniper precision toggle, two-finger scroll, drag-lock, and on-demand **Cursor Loupe** (300×300 JPEG preview around the cursor for reading small UI from afar).
+  - Unicode keyboard + iPhone voice dictation input (`KEYEVENTF_UNICODE`, supports non-ASCII characters such as `ğüşıöç`).
+- **Windows Audio & Power (`pycaw` + Win32):**
+  - Master volume, per-app volume mixer (`Opera GX`, etc.), audio output switcher (headphones ↔ speakers/HDMI), Sleep Timer, window switcher, monitor off, lock, sleep, and multi-monitor cursor jump.
+- **Frictionless iPhone Pairing:**
+  - 6-digit numeric PIN + QR code in the Windows system tray, backed by a 1-year cookie and dynamic PWA `manifest.webmanifest` `start_url` so iOS Home Screen launches remember pairing automatically.
+
+## Setup (Windows + Opera GX + iPhone)
+
+### Prerequisites
+- Windows 10/11
+- Python 3.12+
+- Node.js 20+ (only needed if rebuilding `extension/` or `web/`)
+- Opera GX (or any Chromium browser supporting unpacked MV3 extensions)
+
+### 1. Install Dependencies & Build
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r server\requirements.txt
+
+cd extension
+npm install
+npm run build
+cd ..
+
+cd web
+npm install
+npm run build
+cd ..
+```
+
+### 2. Open Local Firewall Port (Administrator PowerShell, once)
 ```powershell
 .\scripts\setup-firewall.ps1
 ```
 
-### 2. Opera GX Eklentisini Yükle
-1. Opera GX'te adres çubuğuna `opera://extensions` yazın.
-2. Sağ üstten **Geliştirici Modu (Developer Mode)** seçeneğini açın.
-3. **Paketlenmemiş Öğe Yükle (Load unpacked)** butonuna tıklayın ve şu klasörü seçin:
-   `c:\Users\user\Documents\KRK\Apps\LANController\extension\dist`
+### 3. Load the Opera GX Extension (once)
+1. Open `opera://extensions` in Opera GX.
+2. Enable **Developer mode** (top right).
+3. Click **Load unpacked** and select `<repo-folder>\extension\dist`.
 
-### 3. Sunucuyu Başlat ve iPhone'u Eşleştir
-```powershell
-.\run.ps1 -OpenQR
-```
-* Açılan QR kodu iPhone kamerasıyla okutun (Safari açılır).
-* Safari'de **Paylaş → Ana Ekrana Ekle** diyerek ana ekrana ekleyin.
-* Sonraki günlerde sadece `.\run.ps1` çalıştırmanız yeterli; sistem tepsisindeki (Tray) ikondan QR kodu istediğiniz zaman tekrar açabilirsiniz.
+### 4. Run & Pair iPhone
+* Run `.\run.ps1 -OpenQR` (or double-click `Start-LANController.bat` for console mode / `LANController.vbs` for silent tray mode).
+* Optionally run `.\scripts\create-shortcut.ps1` to generate Desktop & folder `.lnk` shortcuts with the app icon.
+* Scan the QR code (or open `http://<your-pc-lan-ip>:8765` in Safari and enter the 6-digit PIN), then tap **Share → Add to Home Screen**.
 
-## Geliştirici Testleri
+## Known Limitations
+- **iOS Haptics & HTTPS:** Plain `http://` over LAN works for WebSockets and iOS Home Screen standalone mode, but iOS Safari disables `navigator.vibrate()` and restricts HTTPS-only Web APIs (such as Service Worker offline caching and `navigator.wakeLock`).
+- **Site Heuristics:** Arbitrary streaming sites vary in markup; the generic extractor handles common episode/source patterns, while specific custom sites may need tailored CSS selectors.
+- **Fullscreen User Gesture:** Browsers block remote JS `requestFullscreen()` without a user gesture; when blocked, the extension focuses the player and delegates a Win32 `F` key press via the PC engine.
+
+## Tests
 ```powershell
 .\.venv\Scripts\python.exe -m pytest server\tests -v
-cd extension; npm run typecheck; npm test; npm run build; cd ..
-cd web; npm run typecheck; npm test; npm run build; cd ..
+cd extension; npm run typecheck; npm test; cd ..
+cd web; npm run typecheck; npm test; cd ..
 ```
+
+## License
+[MIT](LICENSE)

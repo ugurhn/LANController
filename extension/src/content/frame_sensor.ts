@@ -111,7 +111,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
         .catch(() => sendResponse({ ok: false }));
       return true;
     }
-    const target = el.parentElement || el;
+    window.postMessage({ source: "lancontroller-sensor", type: "cmd", action: "prepareFocus" }, "*");
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    el.focus({ preventScroll: true });
+    const ytPlayer = document.getElementById("movie_player");
+    const target = ytPlayer || el.parentElement || el;
     void target
       .requestFullscreen()
       .then(() => sendResponse({ ok: true }))

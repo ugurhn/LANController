@@ -3,6 +3,20 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 from typing import Callable
+import psutil
+
+NOISE_WINDOW_TITLES = {
+    "Program Manager",
+    "NVIDIA GeForce Overlay",
+    "NVIDIA GeForce Overlay DT",
+    "Windows Giriş Deneyimi",
+    "Windows Input Experience",
+    "Microsoft Text Input Application",
+}
+
+
+def is_noise_window_title(title: str) -> bool:
+    return not title.strip() or title.strip() in NOISE_WINDOW_TITLES
 
 INPUT_MOUSE = 0
 INPUT_KEYBOARD = 1
@@ -167,7 +181,7 @@ class Win32Controller:
             buf = ctypes.create_unicode_buffer(length + 1)
             user32.GetWindowTextW(hwnd, buf, length + 1)
             title = buf.value.strip()
-            if title and title != "Program Manager":
+            if not is_noise_window_title(title):
                 windows.append({"hwnd": int(hwnd), "title": title})
             return True
 
@@ -189,7 +203,15 @@ class Win32Controller:
         return ok
 
     def focus_opera(self) -> bool:
+        user32 = ctypes.windll.user32
         for win in self.list_windows():
+            pid = wintypes.DWORD()
+            user32.GetWindowThreadProcessId(win["hwnd"], ctypes.byref(pid))
+            try:
+                if "opera" in psutil.Process(pid.value).name().lower():
+                    return self.focus_window(win["hwnd"])
+            except Exception:
+                pass
             if "opera" in win["title"].lower():
                 return self.focus_window(win["hwnd"])
         return False

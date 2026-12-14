@@ -1,5 +1,18 @@
 import ctypes
-from server.win32_input import INPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, Win32Controller, build_unicode_inputs
+from server.win32_input import (
+    INPUT,
+    KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE,
+    Win32Controller,
+    build_unicode_inputs,
+    is_noise_window_title,
+)
+
+
+def test_noise_window_titles_filtered():
+    assert is_noise_window_title("Program Manager") is True
+    assert is_noise_window_title("NVIDIA GeForce Overlay DT") is True
+    assert is_noise_window_title("YouTube - Opera") is False
 
 
 def test_input_struct_size_matches_win32_abi():

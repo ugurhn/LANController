@@ -28,13 +28,19 @@ describe("Universal Streaming Intelligence Extractor", () => {
     expect(intel.hasPrevEpisode).toBe(true);
   });
 
-  it("extracts YouTube playlist/next controls gracefully", () => {
-    document.title = "Interstellar Theme - YouTube";
+  it("extracts YouTube playlist/next controls without polluting episodes from sidebar recommendations", () => {
+    document.title = "5. Bölüm - Kurtlar Vadisi - YouTube";
     document.body.innerHTML = `
       <a class="ytp-next-button" href="/watch?v=next">Sonraki</a>
+      <div id="related">
+        <a href="/watch?v=r1">6. Bölüm Önerilen Video</a>
+        <a href="/watch?v=r2">1080p Fragman</a>
+      </div>
     `;
     const intel = extractStreamingIntelligence(document, "www.youtube.com");
     expect(intel.site).toBe("youtube.com");
     expect(intel.hasNextEpisode).toBe(true);
+    expect(intel.episodes).toEqual([]);
+    expect(intel.sources).toEqual([]);
   });
 });

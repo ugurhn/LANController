@@ -16,10 +16,11 @@ server/static/
 .lancontroller.json
 *.log
 
-# OS / IDE
+# OS / IDE / Shortcuts
 .DS_Store
 Thumbs.db
 .vscode/
+*.lnk
 
 # Worktrees (if used)
 .worktrees/
