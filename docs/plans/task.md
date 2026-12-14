@@ -12,8 +12,8 @@
 | 10 | Task 4: Windows CoreAudio Engine & SMTC Media Fallback | Done |
 | 11 | Task 5: Cursor Loupe, Sleep Timer, System Tray & Entrypoint | Done |
 | 12 | Task 6: Opera GX MV3 Extension Scaffolding & Shared Protocol | Done |
-| 13 | Task 7: Extension Player Arbitrator & Tab/Popup-Ad Guard | In Progress |
-| 14 | Task 8: Extension Cross-Origin Frame Sensor & Page-World Bridge | Pending |
+| 13 | Task 7: Extension Player Arbitrator & Tab/Popup-Ad Guard | Done |
+| 14 | Task 8: Extension Cross-Origin Frame Sensor & Page-World Bridge | In Progress |
 | 15 | Task 9: Top-Frame Semantic Episode/Source Extractor | Pending |
 | 16 | Task 10: iPhone OLED PWA Scaffolding, Tokens & WebSocket Hook | Pending |
 | 17 | Task 11: PWA Pro Video Remote, JogWheel, Episodes & Eye-Free Mode | Pending |
