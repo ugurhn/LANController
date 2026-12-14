@@ -2,15 +2,39 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { ControllerSnapshot } from "../types/protocol";
 
 const TOKEN_KEY = "lc_device_token";
+const COOKIE_KEY = "lc_token";
+
+function readCookie(name: string): string {
+  const parts = document.cookie.split(";").map((c) => c.trim());
+  for (const part of parts) {
+    if (part.startsWith(`${name}=`)) {
+      return decodeURIComponent(part.slice(name.length + 1));
+    }
+  }
+  return "";
+}
+
+export function persistAuthToken(token: string): void {
+  localStorage.setItem(TOKEN_KEY, token);
+  document.cookie = `${COOKIE_KEY}=${encodeURIComponent(token)}; Max-Age=31536000; path=/; SameSite=Lax`;
+  const manifestLink = document.querySelector<HTMLLinkElement>('link[rel="manifest"]');
+  if (manifestLink) {
+    manifestLink.href = `/manifest.webmanifest?token=${encodeURIComponent(token)}`;
+  }
+}
 
 export function resolveAuthToken(search: string): string {
   const params = new URLSearchParams(search);
   const fromQuery = params.get("token");
   if (fromQuery) {
-    localStorage.setItem(TOKEN_KEY, fromQuery);
+    persistAuthToken(fromQuery);
     return fromQuery;
   }
-  return localStorage.getItem(TOKEN_KEY) || "";
+  const stored = localStorage.getItem(TOKEN_KEY) || readCookie(COOKIE_KEY);
+  if (stored) {
+    persistAuthToken(stored);
+  }
+  return stored;
 }
 
 const DEFAULT_STATE: ControllerSnapshot = {
@@ -66,7 +90,10 @@ export function useControllerSocket() {
       setConnected(false);
       wsRef.current = null;
       if (ev.code === 4403) {
+        localStorage.removeItem(TOKEN_KEY);
+        document.cookie = `${COOKIE_KEY}=; Max-Age=0; path=/`;
         setAuthError(true);
+        setToken("");
         return;
       }
       if (reconnectTimerRef.current) window.clearTimeout(reconnectTimerRef.current);
@@ -108,16 +135,10 @@ export function useControllerSocket() {
   }, []);
 
   const updateToken = useCallback((newToken: string) => {
-    localStorage.setItem(TOKEN_KEY, newToken);
+    persistAuthToken(newToken);
     setAuthError(false);
     setToken(newToken);
   }, []);
 
-  const clearToken = useCallback(() => {
-    localStorage.removeItem(TOKEN_KEY);
-    wsRef.current?.close();
-    setToken("");
-  }, []);
-
-  return { token, authError, updateToken, clearToken, connected, state, windows, send };
+  return { token, authError, updateToken, connected, state, windows, send };
 }

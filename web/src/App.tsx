@@ -11,29 +11,60 @@ type TabKey = "video" | "trackpad" | "tabs" | "system";
 export function App() {
   const { token, authError, updateToken, connected, state, windows, send } = useControllerSocket();
   const [tab, setTab] = useState<TabKey>("video");
-  const [manualToken, setManualToken] = useState("");
+  const [pinInput, setPinInput] = useState("");
+  const [pinError, setPinError] = useState("");
+
+  const submitPin = async (candidate: string) => {
+    const clean = candidate.replace(/\D/g, "").slice(0, 6);
+    if (clean.length !== 6) {
+      setPinError("6 haneli PIN girin.");
+      return;
+    }
+    try {
+      const res = await fetch(`/api/auth/check?pin=${encodeURIComponent(clean)}`);
+      if (!res.ok) {
+        setPinError("Hatalı PIN, PC ekranındaki 6 haneyi kontrol edin.");
+        return;
+      }
+      setPinError("");
+      updateToken(clean);
+    } catch {
+      updateToken(clean);
+    }
+  };
 
   if (!token || authError) {
     return (
-      <div className="min-h-screen bg-black flex flex-col justify-center p-6 gap-4">
-        <h1 className="text-xl font-bold">LANController Eşleştirme</h1>
+      <div className="min-h-screen bg-black flex flex-col justify-center p-6 gap-4 safe-top safe-bottom">
+        <h1 className="text-xl font-bold">LANController Giriş</h1>
         <p className="text-sm text-slate-400">
-          {authError
-            ? "Token geçersiz veya yenilendi. PC tepsisinden yeni QR kodu okutun."
-            : "PC'deki QR kodu okutun veya token girin."}
+          {authError || pinError
+            ? pinError || "PIN süresi doldu veya değişti. PC'deki 6 haneli PIN'i girin."
+            : "Bir kez eşleştirildiğinde bu cihazda kalıcı olarak hatırlanır."}
         </p>
         <input
-          value={manualToken}
-          onChange={(e) => setManualToken(e.target.value)}
-          placeholder="Device Token"
-          className="min-h-[48px] px-4 rounded-xl bg-[#0C0C0D] border border-white/10"
+          type="tel"
+          inputMode="numeric"
+          pattern="[0-9]*"
+          maxLength={6}
+          value={pinInput}
+          onChange={(e) => {
+            const digits = e.target.value.replace(/\D/g, "").slice(0, 6);
+            setPinInput(digits);
+            setPinError("");
+            if (digits.length === 6) {
+              void submitPin(digits);
+            }
+          }}
+          placeholder="6 haneli PIN"
+          className="min-h-[56px] px-4 rounded-2xl bg-[#0C0C0D] border border-white/15 text-center text-2xl font-bold tracking-[0.4em] tabular-mono text-slate-50"
         />
         <button
           type="button"
-          onClick={() => manualToken.trim() && updateToken(manualToken.trim())}
+          onClick={() => void submitPin(pinInput)}
           className="min-h-[48px] rounded-xl bg-[#E11D48] text-white font-semibold"
         >
-          Bağlan
+          Bağlan ve Hatırla
         </button>
       </div>
     );

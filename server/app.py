@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import json
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Awaitable, Callable
-from fastapi import FastAPI, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from server.config import ServerConfig, load_or_create_config
 from server.hub import ActionDispatcher, ConnectionHub
 from server.pairing import build_pairing_url, generate_qr_png_bytes, get_lan_ip
+
+
+COOKIE_NAME = "lc_token"
+COOKIE_MAX_AGE = 365 * 24 * 60 * 60
 
 
 def _is_allowed_extension_origin(origin: str | None) -> bool:
@@ -46,11 +51,19 @@ def create_app(
             "clients": len(hub.clients),
         }
 
+    @app.get("/api/auth/check")
+    async def auth_check(pin: str = Query("")):
+        if pin != cfg.device_token:
+            return JSONResponse({"valid": False}, status_code=403)
+        res = JSONResponse({"valid": True})
+        res.set_cookie(COOKIE_NAME, cfg.device_token, max_age=COOKIE_MAX_AGE, path="/", samesite="lax")
+        return res
+
     @app.get("/api/pair")
     async def pair_info(request_host: str | None = None):
         ip = request_host or get_lan_ip()
         url = build_pairing_url(ip, cfg.port, cfg.device_token)
-        return {"url": url, "ip": ip, "port": cfg.port}
+        return {"url": url, "ip": ip, "port": cfg.port, "pin": cfg.device_token}
 
     @app.get("/api/pair/qr")
     async def pair_qr():
@@ -58,8 +71,9 @@ def create_app(
         return Response(content=generate_qr_png_bytes(url), media_type="image/png")
 
     @app.get("/api/loupe")
-    async def loupe(token: str = Query("")):
-        if token != cfg.device_token:
+    async def loupe(request: Request, token: str = Query("")):
+        effective = token or request.cookies.get(COOKIE_NAME, "")
+        if effective != cfg.device_token:
             raise HTTPException(status_code=403, detail="Invalid token")
         if not loupe_provider:
             raise HTTPException(status_code=503, detail="Loupe unavailable")
@@ -70,7 +84,8 @@ def create_app(
 
     @app.websocket("/ws/client")
     async def ws_client(ws: WebSocket, token: str = Query("")):
-        if token != cfg.device_token:
+        effective = token or ws.cookies.get(COOKIE_NAME, "")
+        if effective != cfg.device_token:
             await ws.close(code=4403)
             return
         await hub.register_client(ws)
@@ -108,9 +123,25 @@ def create_app(
         if assets_dir.exists():
             app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
 
+        @app.get("/manifest.webmanifest")
+        async def serve_manifest(request: Request, token: str = Query("")):
+            manifest_path = resolved_static / "manifest.webmanifest"
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            effective = token or request.cookies.get(COOKIE_NAME, "")
+            if effective == cfg.device_token:
+                data["start_url"] = f"/?token={cfg.device_token}"
+            return JSONResponse(data, media_type="application/manifest+json")
+
         @app.get("/")
-        async def serve_index():
-            return FileResponse(resolved_static / "index.html")
+        async def serve_index(request: Request, token: str = Query("")):
+            html = (resolved_static / "index.html").read_text(encoding="utf-8")
+            effective = token or request.cookies.get(COOKIE_NAME, "")
+            if effective == cfg.device_token:
+                html = html.replace('href="/manifest.webmanifest"', f'href="/manifest.webmanifest?token={cfg.device_token}"')
+                res = HTMLResponse(html)
+                res.set_cookie(COOKIE_NAME, cfg.device_token, max_age=COOKIE_MAX_AGE, path="/", samesite="lax")
+                return res
+            return HTMLResponse(html)
 
         @app.get("/{full_path:path}")
         async def serve_static_fallback(full_path: str):

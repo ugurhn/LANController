@@ -18,6 +18,32 @@ def test_serves_built_pwa_assets():
     assert "LANRemote" in manifest_res.text
 
 
+def test_pin_check_cookie_and_dynamic_manifest_start_url():
+    static_dir = Path(__file__).resolve().parents[1] / "static"
+    cfg = ServerConfig(device_token="482910", extension_secret="secret-ext")
+    app = create_app(cfg, static_dir=static_dir)
+    client = TestClient(app)
+
+    bad = client.get("/api/auth/check?pin=000000")
+    assert bad.status_code == 403
+    assert bad.json()["valid"] is False
+
+    ok = client.get("/api/auth/check?pin=482910")
+    assert ok.status_code == 200
+    assert ok.json()["valid"] is True
+    assert "lc_token=482910" in ok.headers.get("set-cookie", "")
+
+    manifest = client.get("/manifest.webmanifest?token=482910").json()
+    assert manifest["start_url"] == "/?token=482910"
+
+    index_html = client.get("/?token=482910")
+    assert '/manifest.webmanifest?token=482910' in index_html.text
+
+    with client.websocket_connect("/ws/client") as ws_cookie:
+        snap = ws_cookie.receive_json()
+        assert snap["type"] == "state:snapshot"
+
+
 def test_client_requires_valid_token():
     cfg = ServerConfig(device_token="secret-phone", extension_secret="secret-ext")
     app = create_app(cfg)

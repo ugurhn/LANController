@@ -24,13 +24,15 @@ def open_pairing_qr_page(cfg: ServerConfig) -> None:
     b64 = base64.b64encode(generate_qr_png_bytes(url)).decode("ascii")
     html = f"""<!doctype html>
 <html lang="tr"><head><meta charset="utf-8"><title>LANController QR Pair</title>
-<style>body{{background:#000;color:#f8fafc;font-family:Inter,system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0;gap:16px}}
-img{{background:#fff;padding:16px;border-radius:16px;width:280px;height:280px}}
-code{{background:#181818;padding:10px 14px;border-radius:10px;color:#fb7185;font-size:14px}}</style></head>
-<body><h2>iPhone ile QR Kodu Okut</h2>
+<style>body{{background:#000;color:#f8fafc;font-family:Inter,system-ui,sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:100vh;margin:0;gap:14px}}
+img{{background:#fff;padding:16px;border-radius:16px;width:260px;height:260px}}
+.pin{{font-family:monospace;font-size:36px;font-weight:700;letter-spacing:8px;background:#181818;padding:12px 24px;border-radius:14px;color:#e11d48}}
+code{{background:#181818;padding:10px 14px;border-radius:10px;color:#94a3b8;font-size:13px}}</style></head>
+<body><h2>iPhone ile Bağlan</h2>
 <img src="data:image/png;base64,{b64}" alt="QR Pairing Code"/>
-<code>{url}</code>
-<p>Safari'de açıldıktan sonra Paylaş → Ana Ekrana Ekle yapın.</p>
+<div class="pin">{cfg.device_token}</div>
+<code>http://{ip}:{cfg.port}</code>
+<p>QR okutun veya tarayıcıya adresi yazıp 6 haneli PIN'i girin; ardından Paylaş → Ana Ekrana Ekle yapın.</p>
 </body></html>"""
     out = Path(tempfile.gettempdir()) / "lancontroller-pair.html"
     out.write_text(html, encoding="utf-8")

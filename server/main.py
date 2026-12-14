@@ -132,7 +132,9 @@ def run_server(open_qr: bool = False) -> None:
 
     ip = get_lan_ip()
     pair_url = build_pairing_url(ip, cfg.port, cfg.device_token)
-    print(f"LANController running -> {pair_url}")
+    print(f"LANController running -> http://{ip}:{cfg.port}")
+    print(f"6-Digit PIN -> {cfg.device_token}")
+    print(f"Quick QR URL -> {pair_url}")
     if open_qr:
         open_pairing_qr_page(cfg)
 
