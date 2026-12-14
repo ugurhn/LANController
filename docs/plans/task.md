@@ -17,4 +17,4 @@
 | 15 | Task 9: Top-Frame Semantic Episode/Source Extractor | Done |
 | 16 | Task 10: iPhone OLED PWA Scaffolding, Tokens & WebSocket Hook | Done |
 | 17 | Task 11: PWA Pro Video Remote, JogWheel, Episodes & Eye-Free Mode | Done |
-| 18 | Task 12: PWA Trackpad + Loupe, Opera Tabs, System View & Build | In Progress |
+| 18 | Task 12: PWA Trackpad + Loupe, Opera Tabs, System View & Build | Done |

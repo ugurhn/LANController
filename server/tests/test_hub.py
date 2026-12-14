@@ -1,6 +1,21 @@
+from pathlib import Path
 from fastapi.testclient import TestClient
 from server.app import create_app
 from server.config import ServerConfig
+
+
+def test_serves_built_pwa_assets():
+    static_dir = Path(__file__).resolve().parents[1] / "static"
+    app = create_app(ServerConfig(), static_dir=static_dir)
+    client = TestClient(app)
+
+    index_res = client.get("/")
+    assert index_res.status_code == 200
+    assert "LANController" in index_res.text
+
+    manifest_res = client.get("/manifest.webmanifest")
+    assert manifest_res.status_code == 200
+    assert "LANRemote" in manifest_res.text
 
 
 def test_client_requires_valid_token():
