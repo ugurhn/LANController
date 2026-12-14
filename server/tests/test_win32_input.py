@@ -3,9 +3,12 @@ from server.win32_input import (
     INPUT,
     KEYEVENTF_KEYUP,
     KEYEVENTF_UNICODE,
+    VK_MAP,
     Win32Controller,
     build_unicode_inputs,
+    get_clipboard_text,
     is_noise_window_title,
+    set_clipboard_text,
 )
 
 
@@ -39,7 +42,27 @@ def test_mouse_move_and_hotkey_invoke_sender():
     sent.clear()
     ctrl.press_hotkey(["ctrl", "w"])
     assert len(sent) == 4
-    assert sent[0].ki.wVk == 0x11
-    assert sent[1].ki.wVk == 0x57
+    assert sent[0].ki.wVk == VK_MAP["ctrl"]
+    assert sent[1].ki.wVk == VK_MAP["w"]
     assert sent[2].ki.dwFlags == KEYEVENTF_KEYUP
     assert sent[3].ki.dwFlags == KEYEVENTF_KEYUP
+
+    for k in ("a", "c", "v", "z", "f4", "f5", "up", "down", "left", "right"):
+        assert k in VK_MAP
+
+
+def test_clipboard_roundtrip_and_paste_prompt():
+    sample = "Antigravity Türkçe test: ğüşiöç\nİkinci satır!"
+    assert set_clipboard_text(sample) is True
+    assert get_clipboard_text() == sample
+
+    sent = []
+    ctrl = Win32Controller(sender=lambda arr: sent.extend(arr))
+    ok = ctrl.paste_prompt("Sesli prompt\ndetayı", submit=True)
+    assert ok is True
+    assert get_clipboard_text() == "Sesli prompt\ndetayı"
+    # Ctrl+V (4 events) + Enter (2 events)
+    assert len(sent) == 6
+    assert sent[0].ki.wVk == VK_MAP["ctrl"]
+    assert sent[1].ki.wVk == VK_MAP["v"]
+    assert sent[4].ki.wVk == VK_MAP["enter"]

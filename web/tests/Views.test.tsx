@@ -5,21 +5,34 @@ import { SystemView } from "../src/components/SystemView";
 import { TrackpadView } from "../src/components/TrackpadView";
 
 describe("TrackpadView, TabsView and SystemView", () => {
-  it("toggles Sniper precision mode and sends Unicode text", () => {
+  it("toggles Sniper precision mode, selects target window, and sends multiline prompt", () => {
     const send = vi.fn();
-    render(<TrackpadView token="tok" send={send} />);
+    render(
+      <TrackpadView
+        token="tok"
+        windows={[{ hwnd: 42, title: "Antigravity", active: true, process: "Antigravity" }]}
+        send={send}
+      />,
+    );
     fireEvent.click(screen.getByRole("button", { name: /Hassas/i }));
     expect(screen.getByText(/HASSAS MOD/i)).toBeInTheDocument();
 
-    const input = screen.getByPlaceholderText(/Yaz veya dikte/i);
-    fireEvent.change(input, { target: { value: "ğüşiöç film" } });
-    fireEvent.click(screen.getByRole("button", { name: /Metni Gönder/i }));
-    expect(send).toHaveBeenCalledWith("input:text", { text: "ğüşiöç film" });
+    fireEvent.click(screen.getByRole("button", { name: /Antigravity/i }));
+    expect(send).toHaveBeenCalledWith("system:window_focus", { hwnd: 42 });
+
+    const input = screen.getByPlaceholderText(/Sesli dikte veya prompt yaz/i);
+    fireEvent.change(input, { target: { value: "ğüşiöç film\n2. satır" } });
+    fireEvent.click(screen.getByRole("button", { name: /Prompt Gönder/i }));
+    expect(send).toHaveBeenCalledWith("input:paste_prompt", {
+      text: "ğüşiöç film\n2. satır",
+      hwnd: 42,
+      submit: true,
+    });
   });
 
   it("does not fire left click after two-finger interaction on trackpad", () => {
     const send = vi.fn();
-    render(<TrackpadView token="tok" send={send} />);
+    render(<TrackpadView token="tok" windows={[]} send={send} />);
     const pad = screen.getByText(/TRACKPAD/i).parentElement!;
     pad.setPointerCapture = vi.fn();
     fireEvent.pointerDown(pad, { pointerId: 1, clientX: 50, clientY: 50 });

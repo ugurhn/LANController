@@ -16,7 +16,7 @@ from server.pairing import build_pairing_url, get_lan_ip
 from server.scheduler import SleepTimerScheduler
 from server.smtc import read_smtc_state
 from server.tray import open_pairing_qr_page, start_tray
-from server.win32_input import Win32Controller
+from server.win32_input import Win32Controller, get_clipboard_text, set_clipboard_text
 
 
 def _ensure_headless_streams() -> None:
@@ -70,6 +70,20 @@ def run_server(open_qr: bool = False) -> None:
             win32.scroll(int(payload.get("dx", 0)), int(payload.get("dy", 0)))
         elif msg_type == "input:text":
             win32.type_text(str(payload.get("text", "")))
+        elif msg_type == "input:paste_prompt":
+            raw_hwnd = payload.get("hwnd")
+            hwnd_val = int(raw_hwnd) if raw_hwnd is not None else None
+            await asyncio.to_thread(
+                win32.paste_prompt,
+                str(payload.get("text", "")),
+                hwnd_val,
+                bool(payload.get("submit", False)),
+            )
+        elif msg_type == "clipboard:pull":
+            clip = await asyncio.to_thread(get_clipboard_text)
+            await hub.broadcast_clients({"type": "state:clipboard", "payload": {"text": clip}})
+        elif msg_type == "clipboard:push":
+            await asyncio.to_thread(set_clipboard_text, str(payload.get("text", "")))
         elif msg_type == "input:hotkey":
             win32.press_hotkey(list(payload.get("keys", [])))
         elif msg_type == "audio:refresh":
@@ -93,8 +107,10 @@ def run_server(open_qr: bool = False) -> None:
             await hub.broadcast_clients({"type": "state:windows", "payload": {"windows": win32.list_windows()}})
         elif msg_type == "system:window_focus":
             win32.focus_window(int(payload["hwnd"]))
+            await hub.broadcast_clients({"type": "state:windows", "payload": {"windows": win32.list_windows()}})
         elif msg_type == "system:focus_opera":
             win32.focus_opera()
+            await hub.broadcast_clients({"type": "state:windows", "payload": {"windows": win32.list_windows()}})
         elif msg_type == "system:teleport_monitor":
             win32.teleport_cursor_next_monitor()
         elif msg_type == "system:power":

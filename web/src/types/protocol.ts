@@ -70,6 +70,13 @@ export interface SleepTimerState {
   action: "monitor_off" | "lock" | "sleep";
 }
 
+export interface WindowInfo {
+  hwnd: number;
+  title: string;
+  active?: boolean;
+  process?: string;
+}
+
 export interface ControllerSnapshot {
   extensionConnected: boolean;
   media: MediaState;

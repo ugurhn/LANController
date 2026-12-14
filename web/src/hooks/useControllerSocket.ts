@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ControllerSnapshot } from "../types/protocol";
+import type { ControllerSnapshot, WindowInfo } from "../types/protocol";
 
 const TOKEN_KEY = "lc_device_token";
 const COOKIE_KEY = "lc_token";
@@ -71,7 +71,8 @@ export function useControllerSocket() {
   const [connected, setConnected] = useState(false);
   const [authError, setAuthError] = useState(false);
   const [state, setState] = useState<ControllerSnapshot>(DEFAULT_STATE);
-  const [windows, setWindows] = useState<Array<{ hwnd: number; title: string }>>([]);
+  const [windows, setWindows] = useState<WindowInfo[]>([]);
+  const [clipboardText, setClipboardText] = useState("");
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimerRef = useRef<number | null>(null);
 
@@ -110,6 +111,7 @@ export function useControllerSocket() {
       else if (msg.type === "state:extension")
         setState((s) => ({ ...s, extensionConnected: msg.payload.connected }));
       else if (msg.type === "state:windows") setWindows(msg.payload.windows || []);
+      else if (msg.type === "state:clipboard") setClipboardText(String(msg.payload.text ?? ""));
     };
   }, [token]);
 
@@ -140,5 +142,5 @@ export function useControllerSocket() {
     setToken(newToken);
   }, []);
 
-  return { token, authError, updateToken, connected, state, windows, send };
+  return { token, authError, updateToken, connected, state, windows, clipboardText, send };
 }

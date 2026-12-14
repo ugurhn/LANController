@@ -9,7 +9,7 @@ import { SystemView } from "./components/SystemView";
 type TabKey = "video" | "trackpad" | "tabs" | "system";
 
 export function App() {
-  const { token, authError, updateToken, connected, state, windows, send } = useControllerSocket();
+  const { token, authError, updateToken, connected, state, windows, clipboardText, send } = useControllerSocket();
   const [tab, setTab] = useState<TabKey>("video");
   const [pinInput, setPinInput] = useState("");
   const [pinError, setPinError] = useState("");
@@ -82,7 +82,9 @@ export function App() {
 
       <main className="flex-1 p-4 pb-24 overflow-y-auto">
         {tab === "video" && <VideoRemote media={state.media} popupCount={state.popupCount} send={send} />}
-        {tab === "trackpad" && <TrackpadView token={token} send={send} />}
+        {tab === "trackpad" && (
+          <TrackpadView token={token} windows={windows} clipboardText={clipboardText} send={send} />
+        )}
         {tab === "tabs" && <TabsView tabs={state.tabs} popupCount={state.popupCount} send={send} />}
         {tab === "system" && (
           <SystemView audio={state.audio} sleepTimer={state.sleepTimer} windows={windows} send={send} />

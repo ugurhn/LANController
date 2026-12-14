@@ -11,15 +11,18 @@ A personal local-network remote controller that turns an iPhone (via Safari "Add
   - Filters out tiny trackers and short pre-roll ads via a frame scoring arbitrator.
   - **YouTube:** Live timeline scrub, variable-speed Jog/Shuttle drag, Skip Ad detection, quality switching (with player menu fallback), subtitle toggle, and next/prev playlist controls.
   - **Streaming Sites:** Heuristic episode list, source/language tab switching, and one-tap (or optional auto) popup ad-tab closer.
-- **Low-Latency Mouse & Keyboard (Win32 `SendInput`):**
-  - Touchpad with acceleration, Sniper precision toggle, two-finger scroll, drag-lock, and on-demand **Cursor Loupe** (300×300 JPEG preview around the cursor for reading small UI from afar).
-  - Unicode keyboard + iPhone voice dictation input (`KEYEVENTF_UNICODE`, supports non-ASCII characters such as `ğüşıöç`).
+- **General PC & Prompt Commander (Win32 `SendInput` + Clipboard):**
+  - Target any open desktop window (e.g., an IDE, AI chat window, Discord, Terminal) directly from iPhone, dictate a multiline voice prompt, and paste/submit instantaneously via Windows `CF_UNICODETEXT` clipboard + `Ctrl+V` (+ optional `Enter`).
+  - Bidirectional clipboard pull, arrow pad (`↑ ↓ ← →`), common shortcuts (`Ctrl+A/C/V/Z`, `Win+D`), acceleration-tuned touchpad, Sniper precision toggle, two-finger scroll, drag-lock, and on-demand **Cursor Loupe** (300×300 JPEG preview around the cursor).
 - **Windows Audio & Power (`pycaw` + Win32):**
   - Master volume, per-app volume mixer (`Opera GX`, etc.), audio output switcher (headphones ↔ speakers/HDMI), Sleep Timer, window switcher, monitor off, lock, sleep, and multi-monitor cursor jump.
-- **Frictionless iPhone Pairing:**
+- **Frictionless Pairing & One-Click Setup:**
   - 6-digit numeric PIN + QR code in the Windows system tray, backed by a 1-year cookie and dynamic PWA `manifest.webmanifest` `start_url` so iOS Home Screen launches remember pairing automatically.
+  - `Setup.bat` / `scripts/install.ps1` auto-elevates to configure the local firewall rule, Python `.venv`, desktop/folder shortcuts, and optional Windows Startup auto-launch.
 
-## Setup (Windows + Opera GX + iPhone)
+## Quick Setup (Windows + Opera GX + iPhone)
+
+Run `Setup.bat` (requests Administrator permission once for the local firewall rule, sets up `.venv`, creates shortcuts, and asks whether to enable Windows Startup auto-launch), or install manually:
 
 ### Prerequisites
 - Windows 10/11

@@ -1,16 +1,33 @@
-import { useRef, useState } from "react";
-import { Browsers, Crosshair, MagnifyingGlassPlus, PaperPlaneRight, Trash } from "@phosphor-icons/react";
+import { useEffect, useRef, useState } from "react";
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  ArrowsClockwise,
+  ClipboardText,
+  Crosshair,
+  MagnifyingGlassPlus,
+  PaperPlaneRight,
+  Trash,
+} from "@phosphor-icons/react";
+import type { WindowInfo } from "../types/protocol";
 
 export function TrackpadView({
   token,
+  windows,
+  clipboardText,
   send,
 }: {
   token: string;
+  windows: WindowInfo[];
+  clipboardText?: string;
   send: (type: string, payload?: Record<string, unknown>) => void;
 }) {
   const [sniper, setSniper] = useState(false);
   const [dragLock, setDragLock] = useState(false);
   const [text, setText] = useState("");
+  const [targetHwnd, setTargetHwnd] = useState<number | null>(null);
   const [loupeUrl, setLoupeUrl] = useState<string | null>(null);
 
   const pointers = useRef(new Map<number, { x: number; y: number }>());
@@ -18,6 +35,16 @@ export function TrackpadView({
   const movedDist = useRef(0);
   const pendingMove = useRef({ dx: 0, dy: 0 });
   const rafId = useRef<number | null>(null);
+
+  useEffect(() => {
+    send("system:windows_list");
+  }, [send]);
+
+  useEffect(() => {
+    if (clipboardText) {
+      setText(clipboardText);
+    }
+  }, [clipboardText]);
 
   const flushMove = () => {
     rafId.current = null;
@@ -34,14 +61,45 @@ export function TrackpadView({
     setLoupeUrl(`/api/loupe?token=${encodeURIComponent(token)}&t=${Date.now()}`);
   };
 
-  const sendText = () => {
+  const dispatchPrompt = (submit: boolean) => {
     if (!text) return;
-    send("input:text", { text });
+    send("input:paste_prompt", { text, hwnd: targetHwnd, submit });
     setText("");
   };
 
   return (
     <div className="flex flex-col gap-3">
+      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+        <button
+          type="button"
+          aria-label="Pencereleri Yenile"
+          onClick={() => send("system:windows_list")}
+          className="min-w-[40px] min-h-[40px] rounded-xl bg-[#181818] text-slate-300 flex items-center justify-center shrink-0"
+        >
+          <ArrowsClockwise size={16} />
+        </button>
+        {windows.slice(0, 8).map((w) => {
+          const isSelected = targetHwnd === w.hwnd || (!targetHwnd && w.active);
+          return (
+            <button
+              key={w.hwnd}
+              type="button"
+              onClick={() => {
+                setTargetHwnd(w.hwnd);
+                send("system:window_focus", { hwnd: w.hwnd });
+              }}
+              className={`min-h-[40px] px-3 rounded-xl text-xs max-w-[160px] truncate shrink-0 border ${
+                isSelected
+                  ? "bg-[#E11D48] border-[#E11D48] text-white font-medium"
+                  : "bg-[#0C0C0D] border-white/10 text-slate-300"
+              }`}
+            >
+              {w.process || w.title}
+            </button>
+          );
+        })}
+      </div>
+
       <div
         onPointerDown={(e) => {
           e.currentTarget.setPointerCapture(e.pointerId);
@@ -79,7 +137,7 @@ export function TrackpadView({
           pointers.current.delete(e.pointerId);
           if (pointers.current.size === 0) hadMultiTouch.current = false;
         }}
-        className="h-60 rounded-3xl bg-[#0C0C0D] border border-white/10 touch-none flex flex-col items-center justify-center gap-1 text-xs text-slate-500"
+        className="h-44 rounded-3xl bg-[#0C0C0D] border border-white/10 touch-none flex flex-col items-center justify-center gap-1 text-xs text-slate-500"
       >
         <span className="font-medium text-slate-400">
           TRACKPAD ({sniper ? "HASSAS MOD" : "NORMAL"})
@@ -91,50 +149,85 @@ export function TrackpadView({
         <button
           type="button"
           onClick={() => send("input:mouse_click", { button: "left" })}
-          className="min-h-[48px] rounded-xl bg-[#0C0C0D] border border-white/10 text-sm font-medium"
+          className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs font-medium"
         >
           Sol Tık
         </button>
         <button
           type="button"
           onClick={() => send("input:mouse_click", { button: "right" })}
-          className="min-h-[48px] rounded-xl bg-[#0C0C0D] border border-white/10 text-sm font-medium"
+          className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs font-medium"
         >
           Sağ Tık
         </button>
         <button
           type="button"
           onClick={() => setSniper((v) => !v)}
-          className={`min-h-[48px] rounded-xl flex items-center justify-center gap-1 text-xs font-medium ${
+          className={`min-h-[44px] rounded-xl flex items-center justify-center gap-1 text-xs font-medium ${
             sniper ? "bg-[#E11D48] text-white" : "bg-[#0C0C0D] border border-white/10"
           }`}
         >
-          <Crosshair size={18} /> Hassas
+          <Crosshair size={16} /> Hassas
         </button>
         <button
           type="button"
           onClick={openLoupe}
-          className="min-h-[48px] rounded-xl bg-[#0C0C0D] border border-white/10 flex items-center justify-center gap-1 text-xs font-medium"
+          className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 flex items-center justify-center gap-1 text-xs font-medium"
         >
-          <MagnifyingGlassPlus size={18} /> Büyüteç
+          <MagnifyingGlassPlus size={16} /> Büyüteç
         </button>
       </div>
 
-      <div className="grid grid-cols-4 gap-2">
-        <button
-          type="button"
-          onClick={() => send("input:scroll", { dy: 240 })}
-          className="min-h-[44px] rounded-xl bg-[#181818] text-xs"
-        >
-          Yukarı
+      <div className="rounded-2xl bg-[#0C0C0D] border border-white/10 p-3 flex flex-col gap-2">
+        <textarea
+          rows={3}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="Sesli dikte veya prompt yaz..."
+          className="w-full p-2.5 rounded-xl bg-[#181818] border border-white/5 text-sm text-slate-50 resize-none"
+        />
+        <div className="grid grid-cols-3 gap-2">
+          <button
+            type="button"
+            onClick={() => send("clipboard:pull")}
+            className="min-h-[44px] rounded-xl bg-[#181818] text-xs flex items-center justify-center gap-1"
+          >
+            <ClipboardText size={15} /> Pano Çek
+          </button>
+          <button
+            type="button"
+            onClick={() => dispatchPrompt(false)}
+            className="min-h-[44px] rounded-xl bg-[#181818] text-xs font-medium"
+          >
+            Yapıştır
+          </button>
+          <button
+            type="button"
+            aria-label="Prompt Gönder"
+            onClick={() => dispatchPrompt(true)}
+            className="min-h-[44px] rounded-xl bg-[#E11D48] text-white text-xs font-semibold flex items-center justify-center gap-1"
+          >
+            <PaperPlaneRight size={16} weight="fill" /> Gönder
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-6 gap-1.5">
+        <button type="button" onClick={() => send("input:hotkey", { keys: ["ctrl", "a"] })} className="min-h-[40px] rounded-lg bg-[#0C0C0D] border border-white/10 text-[11px]">Ctrl+A</button>
+        <button type="button" onClick={() => send("input:hotkey", { keys: ["ctrl", "c"] })} className="min-h-[40px] rounded-lg bg-[#0C0C0D] border border-white/10 text-[11px]">Kopyala</button>
+        <button type="button" onClick={() => send("input:hotkey", { keys: ["ctrl", "v"] })} className="min-h-[40px] rounded-lg bg-[#0C0C0D] border border-white/10 text-[11px]">Yapıştır</button>
+        <button type="button" onClick={() => send("input:hotkey", { keys: ["ctrl", "z"] })} className="min-h-[40px] rounded-lg bg-[#0C0C0D] border border-white/10 text-[11px]">Geri Al</button>
+        <button type="button" onClick={() => send("input:hotkey", { keys: ["win", "d"] })} className="min-h-[40px] rounded-lg bg-[#0C0C0D] border border-white/10 text-[11px]">Masaüstü</button>
+        <button type="button" onClick={() => send("tabs:close_popup")} className="min-h-[40px] rounded-lg bg-[#181818] text-[11px] flex items-center justify-center">
+          <Trash size={14} />
         </button>
-        <button
-          type="button"
-          onClick={() => send("input:scroll", { dy: -240 })}
-          className="min-h-[44px] rounded-xl bg-[#181818] text-xs"
-        >
-          Aşağı
-        </button>
+      </div>
+
+      <div className="grid grid-cols-5 gap-1.5">
+        <button type="button" onClick={() => send("input:hotkey", { keys: ["left"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 flex items-center justify-center"><ArrowLeft size={16} /></button>
+        <button type="button" onClick={() => send("input:hotkey", { keys: ["down"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 flex items-center justify-center"><ArrowDown size={16} /></button>
+        <button type="button" onClick={() => send("input:hotkey", { keys: ["up"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 flex items-center justify-center"><ArrowUp size={16} /></button>
+        <button type="button" onClick={() => send("input:hotkey", { keys: ["right"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 flex items-center justify-center"><ArrowRight size={16} /></button>
         <button
           type="button"
           onClick={() => {
@@ -142,78 +235,17 @@ export function TrackpadView({
             setDragLock(next);
             send(next ? "input:mouse_down" : "input:mouse_up", { button: "left" });
           }}
-          className={`min-h-[44px] rounded-xl text-xs ${dragLock ? "bg-[#E11D48] text-white" : "bg-[#181818]"}`}
+          className={`min-h-[44px] rounded-xl text-[11px] ${dragLock ? "bg-[#E11D48] text-white" : "bg-[#181818]"}`}
         >
           Sürükle
         </button>
-        <button
-          type="button"
-          onClick={() => send("tabs:close_popup")}
-          className="min-h-[44px] rounded-xl bg-[#181818] text-xs flex items-center justify-center gap-1"
-        >
-          <Trash size={15} /> Reklam Sil
-        </button>
       </div>
 
-      <div className="flex gap-2">
-        <input
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              sendText();
-              send("input:hotkey", { keys: ["enter"] });
-            }
-          }}
-          placeholder="Yaz veya dikte ile söyle..."
-          className="flex-1 min-h-[46px] px-4 rounded-xl bg-[#0C0C0D] border border-white/10 text-sm text-slate-50"
-        />
-        <button
-          type="button"
-          aria-label="Metni Gönder"
-          onClick={sendText}
-          className="min-w-[48px] min-h-[46px] rounded-xl bg-[#E11D48] text-white flex items-center justify-center"
-        >
-          <PaperPlaneRight size={20} weight="fill" />
-        </button>
-      </div>
-
-      <div className="grid grid-cols-5 gap-2">
-        <button
-          type="button"
-          onClick={() => send("input:hotkey", { keys: ["enter"] })}
-          className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs"
-        >
-          Enter
-        </button>
-        <button
-          type="button"
-          onClick={() => send("input:hotkey", { keys: ["backspace"] })}
-          className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs"
-        >
-          Sil
-        </button>
-        <button
-          type="button"
-          onClick={() => send("input:hotkey", { keys: ["escape"] })}
-          className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs"
-        >
-          Esc
-        </button>
-        <button
-          type="button"
-          onClick={() => send("input:hotkey", { keys: ["f11"] })}
-          className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs"
-        >
-          F11
-        </button>
-        <button
-          type="button"
-          onClick={() => send("system:focus_opera")}
-          className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs flex items-center justify-center gap-1"
-        >
-          <Browsers size={15} /> Opera
-        </button>
+      <div className="grid grid-cols-4 gap-2">
+        <button type="button" onClick={() => send("input:hotkey", { keys: ["enter"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs">Enter</button>
+        <button type="button" onClick={() => send("input:hotkey", { keys: ["backspace"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs">Sil</button>
+        <button type="button" onClick={() => send("input:hotkey", { keys: ["tab"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs">Tab</button>
+        <button type="button" onClick={() => send("input:hotkey", { keys: ["escape"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs">Esc</button>
       </div>
 
       {loupeUrl && (

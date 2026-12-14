@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Desktop, Lock, MoonStars, SpeakerHigh, SpeakerSlash, Timer } from "@phosphor-icons/react";
-import type { AudioState, SleepTimerState } from "../types/protocol";
+import type { AudioState, SleepTimerState, WindowInfo } from "../types/protocol";
 import { formatTime } from "./formatTime";
 
 export function SystemView({
@@ -11,7 +11,7 @@ export function SystemView({
 }: {
   audio: AudioState;
   sleepTimer: SleepTimerState;
-  windows: Array<{ hwnd: number; title: string }>;
+  windows: WindowInfo[];
   send: (type: string, payload?: Record<string, unknown>) => void;
 }) {
   const [timerAction, setTimerAction] = useState<"monitor_off" | "lock" | "sleep">("monitor_off");
