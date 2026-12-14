@@ -1,7 +1,8 @@
 param(
     [switch]$AutoStart,
     [switch]$NoPrompt,
-    [switch]$SkipDirPrompt
+    [switch]$SkipDirPrompt,
+    [switch]$ForceRebuild
 )
 
 $ErrorActionPreference = "Stop"
@@ -64,6 +65,7 @@ if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Adm
     if ($AutoStart) { $argList += " -AutoStart" }
     if ($NoPrompt) { $argList += " -NoPrompt" }
     if ($SkipDirPrompt) { $argList += " -SkipDirPrompt" }
+    if ($ForceRebuild) { $argList += " -ForceRebuild" }
     Start-Process powershell.exe -Verb RunAs -ArgumentList $argList
     exit 0
 }
@@ -106,14 +108,14 @@ Write-Host $M.PipInstall
 & $VenvPy -m pip install -q -r (Join-Path $InstallDir "server\requirements.txt")
 
 if (Get-Command npm -ErrorAction SilentlyContinue) {
-    if (-not (Test-Path (Join-Path $InstallDir "extension\dist\manifest.json"))) {
+    if ($ForceRebuild -or -not (Test-Path (Join-Path $InstallDir "extension\dist\manifest.json"))) {
         Write-Host $M.BuildExt
         Push-Location (Join-Path $InstallDir "extension")
         npm install --silent
         npm run build
         Pop-Location
     }
-    if (-not (Test-Path (Join-Path $InstallDir "server\static\index.html"))) {
+    if ($ForceRebuild -or -not (Test-Path (Join-Path $InstallDir "server\static\index.html"))) {
         Write-Host $M.BuildWeb
         Push-Location (Join-Path $InstallDir "web")
         npm install --silent
@@ -181,6 +183,12 @@ if (Test-Path $ExtDist) {
     Write-Host $M.ExtClip -ForegroundColor Cyan
     Write-Host "  $ExtDist"
     Write-Host $M.ExtHint
+    $OperaGxExe = Join-Path $env:LOCALAPPDATA "Programs\Opera GX\opera.exe"
+    $OperaExe = Join-Path $env:LOCALAPPDATA "Programs\Opera\opera.exe"
+    $TargetBrowser = if (Test-Path $OperaGxExe) { $OperaGxExe } elseif (Test-Path $OperaExe) { $OperaExe } else { $null }
+    if ($TargetBrowser -and -not $NoPrompt) {
+        Start-Process -FilePath $TargetBrowser -ArgumentList "opera://extensions"
+    }
 }
 
 if (-not $NoPrompt) {

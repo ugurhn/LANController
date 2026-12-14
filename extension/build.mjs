@@ -1,8 +1,9 @@
 import { build } from "esbuild";
-import { copyFileSync, mkdirSync } from "node:fs";
+import { copyFileSync, cpSync, mkdirSync } from "node:fs";
 
 mkdirSync("dist", { recursive: true });
 copyFileSync("public/manifest.json", "dist/manifest.json");
+cpSync("public/icons", "dist/icons", { recursive: true });
 
 await Promise.all([
   build({
