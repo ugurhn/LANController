@@ -327,15 +327,16 @@ class Win32Controller:
         user32 = ctypes.windll.user32
         if user32.IsIconic(hwnd):
             user32.ShowWindow(hwnd, 9)
-        fg = user32.GetForegroundWindow()
-        cur_tid = ctypes.windll.kernel32.GetCurrentThreadId()
-        fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
-        if fg_tid and fg_tid != cur_tid:
-            user32.AttachThreadInput(cur_tid, fg_tid, True)
-        ok = bool(user32.SetForegroundWindow(hwnd))
-        if fg_tid and fg_tid != cur_tid:
-            user32.AttachThreadInput(cur_tid, fg_tid, False)
-        return ok
+        try:
+            user32.AllowSetForegroundWindow(-1)
+        except Exception:
+            pass
+        # Avoid AttachThreadInput across processes (deadlocks if foreground thread is blocked on I/O).
+        try:
+            user32.SwitchToThisWindow(hwnd, True)
+        except Exception:
+            pass
+        return bool(user32.SetForegroundWindow(hwnd))
 
     def focus_opera(self) -> bool:
         for win in self.list_windows():

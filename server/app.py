@@ -4,7 +4,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any, AsyncIterator, Awaitable, Callable
 from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -34,6 +34,7 @@ def create_app(
     system_handler: ActionDispatcher | None = None,
     loupe_provider: Callable[[], bytes | None] | None = None,
     screen_provider: Callable[[int, int, int], dict[str, Any] | None] | None = None,
+    audio_stream_factory: Callable[[], AsyncIterator[bytes]] | None = None,
     static_dir: Path | None = None,
     startup_hook: Callable[[FastAPI], Awaitable[None]] | None = None,
     clipboard_writer: Callable[[str], bool] | None = None,
@@ -175,6 +176,7 @@ def create_app(
                     "type": "screen:meta",
                     "monitors": frame["monitors"],
                     "monitor": frame["monitor"],
+                    "cursor": frame.get("cursor"),
                 })
                 await ws.send_bytes(frame["jpeg"])
                 ack = await ws.receive_json()
@@ -184,9 +186,34 @@ def create_app(
                     cur_w = int(ack["maxWidth"])
                 if "quality" in ack:
                     cur_q = int(ack["quality"])
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(0.005)
         except WebSocketDisconnect:
             pass
+
+    @app.websocket("/ws/audio")
+    async def ws_audio(ws: WebSocket, token: str = Query("")):
+        effective = token or ws.cookies.get(COOKIE_NAME, "")
+        if effective != cfg.device_token:
+            await ws.close(code=4403)
+            return
+        await ws.accept()
+        if not audio_stream_factory:
+            await ws.close(code=1011)
+            return
+        await ws.send_json({"type": "audio:meta", "sampleRate": 48000, "channels": 2, "format": "s16le"})
+        stream = audio_stream_factory()
+        try:
+            async for chunk in stream:
+                await ws.send_bytes(chunk)
+        except WebSocketDisconnect:
+            pass
+        finally:
+            aclose = getattr(stream, "aclose", None)
+            if callable(aclose):
+                try:
+                    await aclose()
+                except Exception:
+                    pass
 
     @app.websocket("/ws/extension")
     async def ws_extension(ws: WebSocket, secret: str = Query("")):

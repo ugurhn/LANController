@@ -35,6 +35,8 @@ $M = if ($IsTR) {
         ExtStep1 = "1. Acilan Opera GX'te sag ustten 'Gelistirici Modu'nu acin."
         ExtStep2 = "2. Sol ustten 'Paketlenmemis oge yukle' butonuna basin."
         ExtStep3 = "3. Panoya kopyalanan yolu Ctrl+V ile yapistirip 'Klasor Sec' deyin:"
+        StartingServer = "LANController baslatiliyor..."
+        ServerReady = "Sunucu hazir! QR ve Opera eklenti kurulum sekmeleri tarayicida aciliyor..."
         AskLaunch = "Simdi LANController'i baslatip QR ve eklenti kurulumunu acalim mi? (E/H, varsayilan E)"
         PressEnter = "Devam etmek icin Enter'a basin..."
         GuideTitle = "Opera GX Eklenti Kurulumu (3 Adım)"
@@ -73,6 +75,8 @@ $M = if ($IsTR) {
         ExtStep1 = "1. In Opera GX, turn ON 'Developer mode' (top right)."
         ExtStep2 = "2. Click 'Load unpacked' (top left)."
         ExtStep3 = "3. Paste the copied path with Ctrl+V and click 'Select Folder':"
+        StartingServer = "Starting LANController..."
+        ServerReady = "Server ready! Opening QR & Opera extension tabs in your browser..."
         AskLaunch = "Start LANController now and open the QR pairing & extension guide? (Y/N, default Y)"
         PressEnter = "Press Enter to finish..."
         GuideTitle = "Opera GX Extension Setup (3 Steps)"
@@ -138,20 +142,27 @@ $VenvDir = Join-Path $InstallDir ".venv"
 $VenvPy = Join-Path $VenvDir "Scripts\python.exe"
 $VenvHealthy = $false
 if (Test-Path $VenvPy) {
-    $null = & $VenvPy -c "import uvicorn, fastapi, pystray, pycaw, mss" 2>&1
+    $null = & $VenvPy -c "import uvicorn, fastapi, pystray, pycaw, mss, pyaudiowpatch" 2>&1
     if ($LASTEXITCODE -eq 0) { $VenvHealthy = $true }
 }
 
 if (-not $VenvHealthy) {
-    if (Test-Path $VenvDir) {
-        Remove-Item $VenvDir -Recurse -Force -ErrorAction SilentlyContinue
+    $CanReuseVenv = $false
+    if (Test-Path $VenvPy) {
+        $null = & $VenvPy -m pip --version 2>&1
+        if ($LASTEXITCODE -eq 0) { $CanReuseVenv = $true }
     }
-    Write-Host $M.VenvCreate
-    python -m venv $VenvDir
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host $M.PipFail -ForegroundColor Red
-        Read-Host $M.PressEnter | Out-Null
-        exit 1
+    if (-not $CanReuseVenv) {
+        if (Test-Path $VenvDir) {
+            Remove-Item $VenvDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        Write-Host $M.VenvCreate
+        python -m venv $VenvDir
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host $M.PipFail -ForegroundColor Red
+            Read-Host $M.PressEnter | Out-Null
+            exit 1
+        }
     }
     Write-Host $M.PipInstall
     & $VenvPy -m pip install -r (Join-Path $InstallDir "server\requirements.txt")
@@ -160,7 +171,7 @@ if (-not $VenvHealthy) {
         Read-Host $M.PressEnter | Out-Null
         exit 1
     }
-    & $VenvPy -c "import uvicorn, fastapi, pystray, pycaw, mss"
+    & $VenvPy -c "import uvicorn, fastapi, pystray, pycaw, mss, pyaudiowpatch"
     if ($LASTEXITCODE -ne 0) {
         Write-Host $M.PipFail -ForegroundColor Red
         Read-Host $M.PressEnter | Out-Null
@@ -268,46 +279,41 @@ if ($HasExt) {
     Write-Host ""
 }
 
+function Test-LocalPortFast {
+    param([int]$Port = 8765, [int]$TimeoutMs = 150)
+    $tcp = New-Object System.Net.Sockets.TcpClient
+    try {
+        $ar = $tcp.BeginConnect("127.0.0.1", $Port, $null, $null)
+        $ok = $ar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)
+        if ($ok -and $tcp.Connected) {
+            $tcp.EndConnect($ar) | Out-Null
+            return $true
+        }
+        return $false
+    } catch {
+        return $false
+    } finally {
+        $tcp.Dispose()
+    }
+}
+
 if (-not $NoPrompt) {
     $startNow = Read-Host $M.AskLaunch
     $started = $false
     if ([string]::IsNullOrWhiteSpace($startNow) -or $startNow -match "^[eEyY]") {
-        Start-Process -FilePath (Join-Path $InstallDir ".venv\Scripts\pythonw.exe") -ArgumentList "-m server.main" -WorkingDirectory $InstallDir
-        for ($i = 0; $i -lt 20; $i++) {
-            Start-Sleep -Milliseconds 300
-            try {
-                $r = Invoke-WebRequest -UseBasicParsing -Uri "http://127.0.0.1:8765/api/health" -TimeoutSec 1
-                if ($r.StatusCode -eq 200) { $started = $true; break }
-            } catch {}
+        Write-Host $M.StartingServer -ForegroundColor Cyan -NoNewline
+        $launchFlag = if ($HasExt) { "-m server.main --setup" } else { "-m server.main --qr" }
+        Start-Process -FilePath (Join-Path $InstallDir ".venv\Scripts\pythonw.exe") -ArgumentList $launchFlag -WorkingDirectory $InstallDir
+        for ($i = 0; $i -lt 30; $i++) {
+            if (Test-LocalPortFast -Port 8765 -TimeoutMs 150) { $started = $true; break }
+            Write-Host "." -NoNewline -ForegroundColor DarkGray
+            Start-Sleep -Milliseconds 150
         }
+        Write-Host ""
         if (-not $started) {
             Write-Host $M.LaunchFail -ForegroundColor Red
         } else {
-            $hadOperaWindow = [bool](Get-Process -Name "opera" -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 })
-            Open-UrlNonElevated -Url "http://127.0.0.1:8765/pair" -BrowserExe $TargetBrowser
-            if ($HasExt) {
-                Set-Clipboard -Value $ExtDist
-                if ($TargetBrowser -and -not $hadOperaWindow) {
-                    for ($w = 0; $w -lt 24; $w++) {
-                        if (Get-Process -Name "opera" -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }) { break }
-                        Start-Sleep -Milliseconds 250
-                    }
-                    Start-Sleep -Milliseconds 800
-                } else {
-                    Start-Sleep -Milliseconds 350
-                }
-                Open-UrlNonElevated -Url "http://127.0.0.1:8765/extension-guide" -BrowserExe $TargetBrowser
-                if ($TargetBrowser) {
-                    for ($w = 0; $w -lt 16; $w++) {
-                        if (Get-Process -Name "opera" -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }) { break }
-                        Start-Sleep -Milliseconds 250
-                    }
-                    Start-Sleep -Milliseconds 500
-                    try {
-                        Invoke-WebRequest -UseBasicParsing -Method POST -Uri "http://127.0.0.1:8765/api/extension/open-extensions" -TimeoutSec 2 | Out-Null
-                    } catch {}
-                }
-            }
+            Write-Host $M.ServerReady -ForegroundColor Green
         }
     } elseif ($HasExt) {
         $htmlLang = if ($IsTR) { "tr" } else { "en" }

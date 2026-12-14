@@ -1,9 +1,22 @@
 from __future__ import annotations
 
+import ctypes
+from ctypes import wintypes
 import io
+import threading
 from typing import Any
 import mss
 from PIL import Image
+
+
+_THREAD_LOCAL = threading.local()
+
+
+def _get_cursor_xy() -> tuple[int, int]:
+    pt = wintypes.POINT()
+    if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+        return int(pt.x), int(pt.y)
+    return 0, 0
 
 
 def map_normalized_to_monitor(norm_x: float, norm_y: float, monitor: dict[str, int]) -> tuple[int, int]:
@@ -23,13 +36,31 @@ def encode_screen_frame(image: Image.Image, max_width: int = 960, quality: int =
         new_h = max(1, int(round(image.height * ratio)))
         target = image.resize((max_width, new_h), Image.Resampling.BILINEAR)
     buf = io.BytesIO()
-    target.save(buf, format="JPEG", quality=max(20, min(90, int(quality))))
+    target.save(buf, format="JPEG", quality=max(20, min(92, int(quality))))
     return buf.getvalue()
 
 
+def _get_thread_mss():
+    sct = getattr(_THREAD_LOCAL, "sct", None)
+    if sct is None:
+        sct = mss.mss()
+        _THREAD_LOCAL.sct = sct
+    return sct
+
+
+def _reset_thread_mss() -> None:
+    sct = getattr(_THREAD_LOCAL, "sct", None)
+    if sct is not None:
+        try:
+            sct.close()
+        except Exception:
+            pass
+        _THREAD_LOCAL.sct = None
+
+
 def capture_monitor_frame(monitor_idx: int = 0, max_width: int = 960, quality: int = 60) -> dict[str, Any] | None:
-    with mss.mss() as sct:
-        # monitors[0] is virtual all-screens; monitors[1..] are individual physical displays
+    try:
+        sct = _get_thread_mss()
         physical = sct.monitors[1:] if len(sct.monitors) > 1 else sct.monitors
         if not physical:
             return None
@@ -47,8 +78,22 @@ def capture_monitor_frame(monitor_idx: int = 0, max_width: int = 960, quality: i
             }
             for idx, m in enumerate(physical)
         ]
+        cur_mon = monitors_meta[safe_idx]
+        cx, cy = _get_cursor_xy()
+        mw = max(1, cur_mon["width"])
+        mh = max(1, cur_mon["height"])
+        inside = (
+            cur_mon["left"] <= cx < cur_mon["left"] + mw
+            and cur_mon["top"] <= cy < cur_mon["top"] + mh
+        )
+        norm_cx = max(0.0, min(1.0, (cx - cur_mon["left"]) / float(mw)))
+        norm_cy = max(0.0, min(1.0, (cy - cur_mon["top"]) / float(mh)))
         return {
             "monitors": monitors_meta,
-            "monitor": monitors_meta[safe_idx],
+            "monitor": cur_mon,
+            "cursor": {"x": round(norm_cx, 4), "y": round(norm_cy, 4), "inside": inside},
             "jpeg": encode_screen_frame(img, max_width=max_width, quality=quality),
         }
+    except Exception:
+        _reset_thread_mss()
+        return None

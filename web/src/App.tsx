@@ -158,7 +158,7 @@ export function App() {
             locale={locale}
           />
         )}
-        {tab === "screen" && <ScreenView token={token} send={send} locale={locale} />}
+        {tab === "screen" && <ScreenView token={token} sensitivity={sensitivity} send={send} locale={locale} />}
         {tab === "tabs" && (
           <TabsView
             tabs={state.tabs}

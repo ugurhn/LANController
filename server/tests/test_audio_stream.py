@@ -1,0 +1,39 @@
+import pytest
+from starlette.testclient import TestClient
+from server.app import create_app
+from server.audio_stream import resample_pcm16
+from server.config import ServerConfig
+
+
+def test_resample_pcm16_converts_96k_stereo_and_48k_mono():
+    # 100 stereo frames at 96kHz (4 bytes per frame = 400 bytes) -> ~50 frames at 48kHz (~200 bytes)
+    src_96k = (b"\x10\x00\x20\x00") * 100
+    out, _ = resample_pcm16(src_96k, src_rate=96000, src_channels=2, target_rate=48000, target_channels=2)
+    assert 192 <= len(out) <= 204
+
+    # 100 mono frames at 48kHz (200 bytes) -> 100 stereo frames (400 bytes)
+    src_mono = (b"\x01\x02") * 100
+    out_stereo, _ = resample_pcm16(src_mono, src_rate=48000, src_channels=1, target_rate=48000, target_channels=2)
+    assert len(out_stereo) == 400
+
+
+def test_ws_audio_requires_token_and_streams_meta_and_pcm():
+    cfg = ServerConfig(device_token="123456", extension_secret="ext")
+
+    async def fake_audio_stream():
+        yield b"\x01\x02\x03\x04" * 16
+
+    app = create_app(cfg, audio_stream_factory=fake_audio_stream)
+    client = TestClient(app)
+
+    with pytest.raises(Exception):
+        with client.websocket_connect("/ws/audio?token=wrong"):
+            pass
+
+    with client.websocket_connect("/ws/audio?token=123456") as ws:
+        meta = ws.receive_json()
+        assert meta["type"] == "audio:meta"
+        assert meta["sampleRate"] == 48000
+        assert meta["channels"] == 2
+        chunk = ws.receive_bytes()
+        assert len(chunk) == 64

@@ -103,10 +103,18 @@ describe("TrackpadView, TabsView and SystemView", () => {
     expect(onSens).toHaveBeenCalledWith(2.8);
   });
 
-  it("renders ScreenView remote screen controls", () => {
+  it("renders ScreenView remote screen controls with FHD, Audio Off default, Mouse mode, and Fullscreen", () => {
     const send = vi.fn();
-    render(<ScreenView token="tok" send={send} locale="en" />);
+    render(<ScreenView token="tok" send={send} locale="en" sensitivity={2.0} />);
     expect(screen.getByText(/Live Screen/i)).toBeInTheDocument();
+    expect(screen.getByText(/Full HD/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Audio Off/i })).toBeInTheDocument();
+    const modeBtn = screen.getByRole("button", { name: /Touch/i });
+    fireEvent.click(modeBtn);
+    expect(screen.getByRole("button", { name: /Mouse Pad/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Left Click/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Fullscreen/i }));
+    expect(screen.getByRole("button", { name: /Exit Full/i })).toBeInTheDocument();
   });
 
   it("triggers sleep timer start", () => {

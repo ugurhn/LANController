@@ -5,6 +5,7 @@ import asyncio
 import ctypes
 import os
 from pathlib import Path
+import subprocess
 import sys
 import threading
 import traceback
@@ -41,13 +42,58 @@ def _show_error_popup(message: str) -> None:
         pass
 
 
-def run_server(open_qr: bool = False) -> None:
+def _find_opera_exe() -> str | None:
+    local = os.environ.get("LOCALAPPDATA", "")
+    for rel in (r"Programs\Opera GX\opera.exe", r"Programs\Opera\opera.exe"):
+        cand = os.path.join(local, rel)
+        if cand and os.path.isfile(cand):
+            return cand
+    return None
+
+
+def _open_url_de_elevated(url: str, win32=None) -> None:
+    opera_exe = _find_opera_exe()
+    opera_running = False
+    if win32 is not None:
+        try:
+            opera_running = any("opera" in w["process"].lower() for w in win32.list_windows())
+        except Exception:
+            opera_running = False
+    if opera_exe and opera_running:
+        subprocess.Popen([opera_exe, url])
+    else:
+        subprocess.Popen(["explorer.exe", url])
+
+
+async def _run_browser_setup(port: int, win32) -> None:
+    await asyncio.sleep(0.35)
+    _open_url_de_elevated(f"http://127.0.0.1:{port}/pair", win32=win32)
+    opera_exe = _find_opera_exe()
+    if opera_exe:
+        for _ in range(24):
+            has_win = await asyncio.to_thread(
+                lambda: any("opera" in w["process"].lower() for w in win32.list_windows())
+            )
+            if has_win:
+                break
+            await asyncio.sleep(0.25)
+        await asyncio.sleep(0.45)
+    else:
+        await asyncio.sleep(0.45)
+    _open_url_de_elevated(f"http://127.0.0.1:{port}/extension-guide", win32=win32)
+    if opera_exe:
+        await asyncio.sleep(0.65)
+        await asyncio.to_thread(win32.open_opera_extensions)
+
+
+def run_server(open_qr: bool = False, open_setup: bool = False) -> None:
     log_path = _ensure_headless_streams()
     try:
         import uvicorn
         from fastapi import FastAPI
         from server.app import create_app
         from server.audio import WindowsAudioEngine
+        from server.audio_stream import stream_wasapi_loopback_pcm
         from server.config import load_or_create_config
         from server.loupe import capture_cursor_loupe
         from server.pairing import build_pairing_url, get_lan_ip
@@ -58,11 +104,13 @@ def run_server(open_qr: bool = False) -> None:
         from server.win32_input import Win32Controller, get_clipboard_text, set_clipboard_text
 
         cfg = load_or_create_config()
+        win32 = Win32Controller()
         if is_server_running(cfg.port):
-            webbrowser.open(f"http://127.0.0.1:{cfg.port}/pair")
+            _open_url_de_elevated(f"http://127.0.0.1:{cfg.port}/pair", win32=win32)
+            if open_setup:
+                _open_url_de_elevated(f"http://127.0.0.1:{cfg.port}/extension-guide", win32=win32)
             return
 
-        win32 = Win32Controller()
         audio = WindowsAudioEngine()
         app_ref: dict[str, FastAPI] = {}
 
@@ -176,9 +224,18 @@ def run_server(open_qr: bool = False) -> None:
 
         async def on_startup(target_app: FastAPI) -> None:
             hub = target_app.state.hub
-            hub.state.audio = await asyncio.to_thread(audio.get_state)
-            if open_qr:
-                threading.Timer(0.2, lambda: webbrowser.open(f"http://127.0.0.1:{cfg.port}/pair")).start()
+
+            async def init_audio():
+                try:
+                    hub.state.audio = await asyncio.to_thread(audio.get_state)
+                except Exception:
+                    pass
+
+            asyncio.create_task(init_audio())
+            if open_setup:
+                asyncio.create_task(_run_browser_setup(cfg.port, win32))
+            elif open_qr:
+                threading.Timer(0.25, lambda: _open_url_de_elevated(f"http://127.0.0.1:{cfg.port}/pair", win32=win32)).start()
 
             async def smtc_poller():
                 last_dump: dict | None = None
@@ -201,6 +258,7 @@ def run_server(open_qr: bool = False) -> None:
             system_handler=handle_system_action,
             loupe_provider=loupe_provider,
             screen_provider=screen_provider,
+            audio_stream_factory=stream_wasapi_loopback_pcm,
             startup_hook=on_startup,
             open_extensions_handler=win32.open_opera_extensions,
         )
@@ -229,5 +287,6 @@ def run_server(open_qr: bool = False) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="LANController PC Engine")
     parser.add_argument("--qr", action="store_true", help="Open QR pairing page in browser on startup")
+    parser.add_argument("--setup", action="store_true", help="Open QR, extension guide, and extensions tab on startup")
     args = parser.parse_args()
-    run_server(open_qr=args.qr)
+    run_server(open_qr=args.qr, open_setup=args.setup)
