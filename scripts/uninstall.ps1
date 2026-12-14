@@ -43,7 +43,7 @@ if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Adm
 Write-Host $M.Title -ForegroundColor Magenta
 Write-Host $M.Stopping -ForegroundColor Cyan
 Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-    Where-Object { $_.CommandLine -and $_.CommandLine -like "*server.main*" } |
+    Where-Object { $_.Name -match "^python" -and $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine -like "*server.main*" } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
 Remove-Item (Join-Path ([Environment]::GetFolderPath("Desktop")) "LANController.lnk") -Force -ErrorAction SilentlyContinue
