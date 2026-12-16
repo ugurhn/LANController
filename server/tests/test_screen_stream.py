@@ -165,3 +165,57 @@ def test_ws_screen_requires_token_and_streams_meta_and_frame():
         _ = ws.receive_bytes()
         assert calls[0] == (0, 1280, 72)
         assert any(c == (0, 0, 95) for c in calls[1:])
+
+
+def test_ws_screen_pause_resume_and_unchanged_skip():
+    import time
+
+    cfg = ServerConfig(device_token="123456", extension_secret="ext")
+    mode = {"unchanged": False}
+    calls: list[tuple[int, int, int, bool]] = []
+    jpeg_sample = encode_screen_frame(Image.new("RGB", (320, 180), color=(20, 30, 40)), max_width=320, quality=70)
+
+    def fake_capture(monitor_idx: int, max_w: int, q: int, *, skip_if_unchanged: bool = False, prev_state=None):
+        calls.append((monitor_idx, max_w, q, skip_if_unchanged))
+        mon = {"index": 0, "left": 0, "top": 0, "width": 1920, "height": 1080}
+        cursor = {"x": 0.5, "y": 0.5, "inside": True}
+        if skip_if_unchanged and mode["unchanged"]:
+            return {"monitors": [mon], "monitor": mon, "cursor": cursor, "unchanged": True}
+        return {"monitors": [mon], "monitor": mon, "cursor": cursor, "jpeg": jpeg_sample, "unchanged": False}
+
+    app = create_app(cfg, screen_provider=fake_capture)
+    client = TestClient(app)
+
+    with client.websocket_connect("/ws/screen?token=123456&monitor=0&max_width=1280&quality=72&fps=30") as ws:
+        meta = ws.receive_json()
+        assert meta["type"] == "screen:meta"
+        frame_bytes = ws.receive_bytes()
+        assert frame_bytes.startswith(b"\xff\xd8\xff")
+
+        # Pause immediately stops background captures while paused
+        ws.send_json({"type": "pause"})
+        time.sleep(0.06)
+        count_while_paused = len(calls)
+        time.sleep(0.14)
+        assert len(calls) == count_while_paused
+
+        # Skip unchanged frames until desktop updates, then deliver binary frame on resume
+        mode["unchanged"] = True
+        ws.send_json({"type": "resume"})
+        # Resume forces keyframe (skip_if_unchanged=False) so viewer gets fresh frame immediately
+        meta_resumed = ws.receive_json()
+        assert meta_resumed["type"] == "screen:meta"
+        bytes_resumed = ws.receive_bytes()
+        assert bytes_resumed.startswith(b"\xff\xd8\xff")
+        assert calls[-1][3] is False or any(c[3] is False for c in calls[count_while_paused:])
+
+        # Next when screen is unchanged: must poll with skip_if_unchanged=True without sending JPEG until changed
+        ws.send_json({"type": "next"})
+        time.sleep(0.12)
+        idle_calls = [c for c in calls[count_while_paused:] if c[3] is True]
+        assert len(idle_calls) >= 2
+        mode["unchanged"] = False
+        meta_after = ws.receive_json()
+        assert meta_after["type"] == "screen:meta"
+        bytes_after = ws.receive_bytes()
+        assert bytes_after.startswith(b"\xff\xd8\xff")

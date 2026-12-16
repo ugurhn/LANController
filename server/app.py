@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 from contextlib import asynccontextmanager
+import inspect
 from pathlib import Path
 import time
 from typing import Any, AsyncIterator, Awaitable, Callable
@@ -451,61 +452,177 @@ def create_app(
             return
 
         hub.register_stream(resolved_id, ws)
-        cur_mon = monitor
-        cur_w = max_width
-        cur_q = quality
-        cur_fps = max(5, min(60, fps))
-        pending_task: asyncio.Task[dict[str, Any] | None] | None = None
         try:
-            while True:
+            sig_params = inspect.signature(screen_provider).parameters
+            supports_skip = "skip_if_unchanged" in sig_params and "prev_state" in sig_params
+        except (TypeError, ValueError):
+            supports_skip = False
+
+        prev_state: dict[str, Any] = {}
+        stream_state: dict[str, Any] = {
+            "mon": int(monitor),
+            "w": int(max_width),
+            "q": max(20, min(95, int(quality))),
+            "fps": max(5, min(60, int(fps))),
+            "paused": False,
+            "next_ready": True,
+            "force_keyframe": True,
+            "disconnected": False,
+        }
+        wake_event = asyncio.Event()
+
+        def capture_sync(mon_i: int, width_i: int, qual_i: int, skip: bool) -> dict[str, Any] | None:
+            if supports_skip:
+                return screen_provider(mon_i, width_i, qual_i, skip_if_unchanged=skip, prev_state=prev_state)
+            return screen_provider(mon_i, width_i, qual_i)
+
+        async def _cancel_task(task: asyncio.Task[Any] | None) -> None:
+            if task is not None and not task.done():
+                task.cancel()
+                try:
+                    await task
+                except BaseException:
+                    pass
+
+        async def _wait_wake(timeout_sec: float, check_ready: bool = False) -> None:
+            wake_event.clear()
+            if stream_state["disconnected"]:
+                return
+            if check_ready and not (stream_state["paused"] or not stream_state["next_ready"]):
+                return
+            if not check_ready and stream_state["paused"]:
+                return
+            try:
+                await asyncio.wait_for(wake_event.wait(), timeout=max(0.005, timeout_sec))
+            except asyncio.TimeoutError:
+                pass
+
+        async def _read_controls() -> None:
+            try:
+                while True:
+                    msg = await ws.receive_json()
+                    msg_type = str(msg.get("type", "next"))
+                    prev_cfg = (stream_state["mon"], stream_state["w"], stream_state["q"])
+                    if "monitor" in msg:
+                        stream_state["mon"] = int(msg["monitor"])
+                    if "maxWidth" in msg:
+                        w_val = int(msg["maxWidth"])
+                        stream_state["w"] = 0 if w_val <= 0 else max(320, min(3840, w_val))
+                    if "quality" in msg:
+                        stream_state["q"] = max(20, min(95, int(msg["quality"])))
+                    if "fps" in msg:
+                        stream_state["fps"] = max(5, min(60, int(msg["fps"])))
+                    if (stream_state["mon"], stream_state["w"], stream_state["q"]) != prev_cfg:
+                        stream_state["force_keyframe"] = True
+                        prev_state.clear()
+                    if msg_type == "pause":
+                        stream_state["paused"] = True
+                        stream_state["next_ready"] = False
+                    elif msg_type == "resume":
+                        stream_state["paused"] = False
+                        stream_state["force_keyframe"] = True
+                        stream_state["next_ready"] = True
+                    elif msg_type != "config":
+                        stream_state["next_ready"] = True
+                    wake_event.set()
+            except (WebSocketDisconnect, Exception):
+                stream_state["disconnected"] = True
+                wake_event.set()
+
+        reader_task = asyncio.create_task(_read_controls())
+        pending_task: asyncio.Task[dict[str, Any] | None] | None = None
+        pending_cfg: tuple[int, int, int] | None = None
+        last_cursor: Any = None
+        last_monitor: Any = None
+
+        try:
+            while not stream_state["disconnected"]:
                 if not get_device_permissions(cfg, resolved_id, eff_dev).get("screen", True):
                     await ws.close(code=4403)
                     break
+
+                if stream_state["paused"] or not stream_state["next_ready"]:
+                    if stream_state["paused"]:
+                        await _cancel_task(pending_task)
+                        pending_task = None
+                        pending_cfg = None
+                    await _wait_wake(0.5, check_ready=True)
+                    continue
+
                 t_start = time.perf_counter()
+                cur_cfg = (stream_state["mon"], stream_state["w"], stream_state["q"])
+
+                if pending_task is not None and (pending_cfg != cur_cfg or stream_state["force_keyframe"]):
+                    await _cancel_task(pending_task)
+                    pending_task = None
+                    pending_cfg = None
+
                 if pending_task is not None:
                     frame = await pending_task
                     pending_task = None
+                    pending_cfg = None
                 else:
-                    frame = await asyncio.to_thread(screen_provider, cur_mon, cur_w, cur_q)
-                if not frame:
-                    await asyncio.sleep(0.2)
+                    use_skip = not stream_state["force_keyframe"]
+                    frame = await asyncio.to_thread(capture_sync, cur_cfg[0], cur_cfg[1], cur_cfg[2], use_skip)
+
+                if stream_state["disconnected"] or stream_state["paused"]:
                     continue
+                if cur_cfg != (stream_state["mon"], stream_state["w"], stream_state["q"]):
+                    continue
+                if not frame:
+                    await _wait_wake(0.2)
+                    continue
+
+                if frame.get("unchanged"):
+                    cur_cursor = frame.get("cursor")
+                    cur_monitor = frame.get("monitor")
+                    if cur_cursor != last_cursor or cur_monitor != last_monitor:
+                        last_cursor = cur_cursor
+                        last_monitor = cur_monitor
+                        await ws.send_json({
+                            "type": "screen:meta",
+                            "monitors": frame["monitors"],
+                            "monitor": cur_monitor,
+                            "cursor": cur_cursor,
+                        })
+                    await _wait_wake(max(0.015, 1.0 / float(stream_state["fps"])))
+                    continue
+
+                stream_state["next_ready"] = False
+                stream_state["force_keyframe"] = False
+                last_cursor = frame.get("cursor")
+                last_monitor = frame.get("monitor")
                 await ws.send_json({
                     "type": "screen:meta",
                     "monitors": frame["monitors"],
-                    "monitor": frame["monitor"],
-                    "cursor": frame.get("cursor"),
+                    "monitor": last_monitor,
+                    "cursor": last_cursor,
                 })
                 await ws.send_bytes(frame["jpeg"])
-                pending_task = asyncio.create_task(asyncio.to_thread(screen_provider, cur_mon, cur_w, cur_q))
-                ack = await ws.receive_json()
-                prev_cfg = (cur_mon, cur_w, cur_q)
-                if "monitor" in ack:
-                    cur_mon = int(ack["monitor"])
-                if "maxWidth" in ack:
-                    w_val = int(ack["maxWidth"])
-                    cur_w = 0 if w_val <= 0 else max(320, min(3840, w_val))
-                if "quality" in ack:
-                    cur_q = max(20, min(95, int(ack["quality"])))
-                if "fps" in ack:
-                    cur_fps = max(5, min(60, int(ack["fps"])))
-                if (cur_mon, cur_w, cur_q) != prev_cfg and pending_task is not None:
-                    await pending_task
-                    pending_task = None
-                elapsed = time.perf_counter() - t_start
-                min_interval = 1.0 / float(cur_fps)
-                if elapsed < min_interval:
-                    await asyncio.sleep(min_interval - elapsed)
+
+                if not stream_state["paused"] and not stream_state["disconnected"]:
+                    next_cfg = (stream_state["mon"], stream_state["w"], stream_state["q"])
+                    pending_cfg = next_cfg
+                    pending_task = asyncio.create_task(
+                        asyncio.to_thread(capture_sync, next_cfg[0], next_cfg[1], next_cfg[2], True)
+                    )
+
+                deadline = t_start + (1.0 / float(stream_state["fps"]))
+                while (
+                    not stream_state["disconnected"]
+                    and not stream_state["paused"]
+                    and not stream_state["force_keyframe"]
+                ):
+                    rem = deadline - time.perf_counter()
+                    if rem <= 0.002:
+                        break
+                    await _wait_wake(rem)
         except WebSocketDisconnect:
             pass
         finally:
             hub.unregister_stream(resolved_id, ws)
-            if pending_task is not None and not pending_task.done():
-                pending_task.cancel()
-                try:
-                    await pending_task
-                except BaseException:
-                    pass
+            await _cancel_task(reader_task)
+            await _cancel_task(pending_task)
 
     @app.websocket("/ws/audio")
     async def ws_audio(
