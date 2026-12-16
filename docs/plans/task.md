@@ -4,6 +4,6 @@
 | Task 1: Backend 10 ms Audio + µ-law (`audio_stream.py`, `app.py`) | done | Verified 5/5 pytest pass + G.711 byte parity |
 | Task 2: Backend DXGI + simplejpeg + idle skip (`screen_stream.py`) | done | Verified 7/7 pytest pass + 108.9 FPS @ 1080p |
 | Task 3: Backend pause-aware `/ws/screen` (`app.py`) | done | Verified 43/43 backend pytest pass |
-| Task 4: Frontend persistent `useAudioBridge` + header UI (`App.tsx`) | in_progress | Implementing with TDD |
-| Task 5: Frontend `<canvas>` screen + auto-pause (`ScreenView.tsx`) | not_started | |
+| Task 4: Frontend persistent `useAudioBridge` + header UI (`App.tsx`) | done | Verified 17/17 vitest + tsc clean |
+| Task 5: Frontend `<canvas>` screen + auto-pause (`ScreenView.tsx`) | in_progress | Implementing with TDD |
 | Task 6: Installer check + full verification (`install.ps1`) | not_started | |

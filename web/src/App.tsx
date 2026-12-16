@@ -1,6 +1,7 @@
 import { useState } from "react";
-import { Browsers, Cursor, FilmSlate, GearSix, Monitor, ShieldCheck, SlidersHorizontal } from "@phosphor-icons/react";
+import { Browsers, Cursor, FilmSlate, GearSix, Headphones, Monitor, ShieldCheck, SlidersHorizontal, X } from "@phosphor-icons/react";
 import { getActiveLocale, getDict, LANG_STORAGE_KEY, type Locale } from "./i18n";
+import { useAudioBridge } from "./hooks/useAudioBridge";
 import { getDeviceName, getOrCreateDeviceId, useControllerSocket } from "./hooks/useControllerSocket";
 import { VideoRemote } from "./components/VideoRemote";
 import { TrackpadView } from "./components/TrackpadView";
@@ -50,6 +51,7 @@ export function App() {
   });
   const [showOperaTabs, setShowOperaTabs] = useState<boolean>(() => readBoolPref(SHOW_OPERA_KEY, true));
   const [showDesktopWindows, setShowDesktopWindows] = useState<boolean>(() => readBoolPref(SHOW_DESKTOP_KEY, true));
+  const audioBridge = useAudioBridge({ token, deviceId, deviceSecret });
 
   const t = getDict(locale);
 
@@ -170,6 +172,23 @@ export function App() {
           </div>
           <button
             type="button"
+            aria-label={audioBridge.audioOn ? t.audioBridgeOn : t.audioBridgeOff}
+            onClick={audioBridge.toggleAudio}
+            className={`min-h-[36px] px-2.5 rounded-lg flex items-center gap-1.5 font-medium whitespace-nowrap ${
+              audioBridge.audioOn ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-300"
+            }`}
+          >
+            <Headphones size={16} weight={audioBridge.audioOn ? "fill" : "regular"} />
+            <span>
+              {audioBridge.audioOn
+                ? audioBridge.bufferMs > 0
+                  ? `${audioBridge.bufferMs}ms`
+                  : t.audioBridgeLive
+                : t.audioBridgeBtn}
+            </span>
+          </button>
+          <button
+            type="button"
             aria-label={t.settingsTitle}
             onClick={() => setSettingsOpen(true)}
             className="min-w-[36px] min-h-[36px] rounded-lg bg-[#181818] text-slate-300 flex items-center justify-center"
@@ -178,6 +197,42 @@ export function App() {
           </button>
         </div>
       </header>
+
+      {audioBridge.audioOn && (
+        <div className="px-4 py-1.5 bg-[#0C0C0D] border-b border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <span className="text-slate-300 truncate">
+            {t.audioBtHint.replace("{ms}", String(audioBridge.bufferMs || 20))}
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => audioBridge.setCodec("s16le")}
+              className={`min-h-[28px] px-2 rounded-md font-medium ${
+                audioBridge.codec === "s16le" ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-300"
+              }`}
+            >
+              {t.audioCodecPcm}
+            </button>
+            <button
+              type="button"
+              onClick={() => audioBridge.setCodec("ulaw")}
+              className={`min-h-[28px] px-2 rounded-md font-medium ${
+                audioBridge.codec === "ulaw" ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-300"
+              }`}
+            >
+              {t.audioCodecCompact}
+            </button>
+            <button
+              type="button"
+              aria-label={t.close}
+              onClick={audioBridge.toggleAudio}
+              className="min-w-[28px] min-h-[28px] rounded-md bg-[#181818] text-slate-300 flex items-center justify-center"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        </div>
+      )}
 
       <main className="flex-1 p-4 pb-24 overflow-y-auto">
         {tab === "video" && <VideoRemote media={state.media} popupCount={state.popupCount} send={send} locale={locale} />}
