@@ -155,7 +155,7 @@ $VenvDir = Join-Path $InstallDir ".venv"
 $VenvPy = Join-Path $VenvDir "Scripts\python.exe"
 $VenvHealthy = $false
 if (Test-Path $VenvPy) {
-    $null = & $VenvPy -c "import uvicorn, fastapi, pystray, pycaw, mss, pyaudiowpatch" 2>&1
+    $null = & $VenvPy -c "import uvicorn, fastapi, pystray, pycaw, mss, pyaudiowpatch, numpy, simplejpeg, dxcam" 2>&1
     if ($LASTEXITCODE -eq 0) { $VenvHealthy = $true }
 }
 
@@ -184,7 +184,7 @@ if (-not $VenvHealthy) {
         Read-Host $M.PressEnter | Out-Null
         exit 1
     }
-    & $VenvPy -c "import uvicorn, fastapi, pystray, pycaw, mss, pyaudiowpatch"
+    & $VenvPy -c "import uvicorn, fastapi, pystray, pycaw, mss, pyaudiowpatch, numpy, simplejpeg, dxcam"
     if ($LASTEXITCODE -ne 0) {
         Write-Host $M.PipFail -ForegroundColor Red
         Read-Host $M.PressEnter | Out-Null
