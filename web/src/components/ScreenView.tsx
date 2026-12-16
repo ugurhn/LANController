@@ -10,12 +10,15 @@ import {
   Lock,
   LockOpen,
   MagnifyingGlassPlus,
+  Pause,
+  Play,
   Prohibit,
   SlidersHorizontal,
   SpeakerHigh,
   SpeakerSlash,
 } from "@phosphor-icons/react";
 import { getDict, type Locale } from "../i18n";
+import { useAudioBridge, type AudioBridgeController } from "../hooks/useAudioBridge";
 import { LiveKeyboardInput } from "./LiveKeyboardInput";
 
 interface MonitorMeta {
@@ -67,40 +70,12 @@ function loadStreamPrefs(): StreamPrefs {
   return { maxWidth: 1920, quality: 82, fps: 60 };
 }
 
-function createSilentWavUrl(): string | null {
-  try {
-    const sampleRate = 8000;
-    const samples = 4000; // 0.5s silence in 8-bit unsigned PCM (0x80)
-    const buf = new ArrayBuffer(44 + samples);
-    const v = new DataView(buf);
-    const writeStr = (off: number, s: string) => {
-      for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i));
-    };
-    writeStr(0, "RIFF");
-    v.setUint32(4, 36 + samples, true);
-    writeStr(8, "WAVE");
-    writeStr(12, "fmt ");
-    v.setUint32(16, 16, true);
-    v.setUint16(20, 1, true);
-    v.setUint16(22, 1, true);
-    v.setUint32(24, sampleRate, true);
-    v.setUint32(28, sampleRate, true);
-    v.setUint16(32, 1, true);
-    v.setUint16(34, 8, true);
-    writeStr(36, "data");
-    v.setUint32(40, samples, true);
-    new Uint8Array(buf, 44).fill(0x80);
-    return URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
-  } catch {
-    return null;
-  }
-}
-
 export function ScreenView({
   token,
   deviceId = "",
   deviceSecret = "",
   sensitivity = 2.0,
+  audioBridge,
   send,
   locale,
 }: {
@@ -108,11 +83,26 @@ export function ScreenView({
   deviceId?: string;
   deviceSecret?: string;
   sensitivity?: number;
+  audioBridge?: AudioBridgeController;
   send: (type: string, payload?: Record<string, unknown>) => void;
   locale?: Locale;
 }) {
   const t = getDict(locale);
-  const [frameUrl, setFrameUrl] = useState<string | null>(null);
+  const internalBridge = useAudioBridge({ token: audioBridge ? "" : token, deviceId, deviceSecret });
+  const activeBridge = audioBridge ?? internalBridge;
+  const { audioOn, toggleAudio: toggleBridgeAudio } = activeBridge;
+
+  const [hasFrame, setHasFrame] = useState(false);
+  const hasFrameRef = useRef(false);
+  const [manualPaused, setManualPaused] = useState(false);
+  const [docHidden, setDocHidden] = useState(() =>
+    typeof document !== "undefined" ? document.visibilityState === "hidden" : false,
+  );
+  const isPaused = manualPaused || docHidden;
+  const pausedRef = useRef(isPaused);
+  pausedRef.current = isPaused;
+  const prevPausedRef = useRef(isPaused);
+
   const [monitors, setMonitors] = useState<MonitorMeta[]>([]);
   const [cursor, setCursor] = useState<CursorMeta>({ x: 0.5, y: 0.5, inside: false });
   const [monitorIdx, setMonitorIdx] = useState(0);
@@ -128,9 +118,20 @@ export function ScreenView({
   const [hudVisible, setHudVisible] = useState(true);
   const [locked, setLocked] = useState(false);
   const [showFsKeyboard, setShowFsKeyboard] = useState(false);
-  const [audioOn, setAudioOn] = useState(false);
   const [mouseMode, setMouseMode] = useState<MouseMode>("touch");
   const [ripple, setRipple] = useState<{ x: number; y: number; id: number } | null>(null);
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const screenWsRef = useRef<WebSocket | null>(null);
+  const drawSeqRef = useRef(0);
+  const imgAspectRef = useRef(16 / 9);
+  const currentMonRef = useRef<MonitorMeta>({ index: 0, left: 0, top: 0, width: 1920, height: 1080 });
+  const wasNativeFsRef = useRef(false);
+  const hudTimerRef = useRef<number | null>(null);
+  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [imgAspect, setImgAspect] = useState<number>(16 / 9);
 
   const updateStreamPrefs = (patch: Partial<StreamPrefs>) => {
     setStreamPrefs((prev) => {
@@ -141,27 +142,13 @@ export function ScreenView({
       } catch {
         // ignore
       }
+      const ws = screenWsRef.current;
+      if (ws && ws.readyState === WebSocket.OPEN && !pausedRef.current) {
+        ws.send(JSON.stringify({ type: "config", maxWidth: next.maxWidth, quality: next.quality, fps: next.fps }));
+      }
       return next;
     });
   };
-
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const stageRef = useRef<HTMLDivElement | null>(null);
-  const imgRef = useRef<HTMLImageElement | null>(null);
-  const currentMonRef = useRef<MonitorMeta>({ index: 0, left: 0, top: 0, width: 1920, height: 1080 });
-  const prevUrlRef = useRef<string | null>(null);
-  const wasNativeFsRef = useRef(false);
-  const hudTimerRef = useRef<number | null>(null);
-  const [stageSize, setStageSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
-  const [imgAspect, setImgAspect] = useState<number>(16 / 9);
-
-  // Audio playback refs
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const silentAudioElRef = useRef<HTMLAudioElement | null>(null);
-  const silentWavUrlRef = useRef<string | null>(null);
-  const audioWsRef = useRef<WebSocket | null>(null);
-  const audioMetaRef = useRef<{ sampleRate: number; channels: number }>({ sampleRate: 48000, channels: 2 });
-  const nextPlayTimeRef = useRef<number>(0);
 
   // Touch / Mouse gesture refs
   const activeTouches = useRef<Map<number, { x: number; y: number }>>(new Map());
@@ -210,7 +197,53 @@ export function ScreenView({
     return () => window.clearInterval(id);
   }, []);
 
-  // Screen WebSocket
+  // Track page visibility to automatically pause screen capture when tab/screen is hidden
+  useEffect(() => {
+    const onVis = () => setDocHidden(document.visibilityState === "hidden");
+    document.addEventListener("visibilitychange", onVis);
+    return () => document.removeEventListener("visibilitychange", onVis);
+  }, []);
+
+  // Push pause / resume controls immediately on pause state transition
+  useEffect(() => {
+    if (prevPausedRef.current === isPaused) return;
+    prevPausedRef.current = isPaused;
+    const ws = screenWsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const cur = streamPrefsRef.current;
+    if (isPaused) {
+      setLiveFps(0);
+      ws.send(JSON.stringify({ type: "pause" }));
+    } else {
+      ws.send(JSON.stringify({ type: "resume", maxWidth: cur.maxWidth, quality: cur.quality, fps: cur.fps }));
+    }
+  }, [isPaused]);
+
+  const drawFrameToCanvas = useCallback(
+    (w: number, h: number, draw: (ctx: CanvasRenderingContext2D) => void) => {
+      const canvas = canvasRef.current;
+      if (canvas && w > 0 && h > 0) {
+        if (canvas.width !== w || canvas.height !== h) {
+          canvas.width = w;
+          canvas.height = h;
+        }
+        const ctx = canvas.getContext("2d");
+        if (ctx) draw(ctx);
+      }
+      const nextAspect = w / Math.max(1, h);
+      if (Math.abs(nextAspect - imgAspectRef.current) > 0.005) {
+        imgAspectRef.current = nextAspect;
+        setImgAspect(nextAspect);
+      }
+      if (!hasFrameRef.current) {
+        hasFrameRef.current = true;
+        setHasFrame(true);
+      }
+    },
+    [],
+  );
+
+  // Screen WebSocket -> direct Canvas rendering via createImageBitmap
   useEffect(() => {
     if (!token) return;
     const init = streamPrefsRef.current;
@@ -227,6 +260,13 @@ export function ScreenView({
     const url = `${proto}://${window.location.host}/ws/screen?${qs.toString()}`;
     const ws = new WebSocket(url);
     ws.binaryType = "blob";
+    screenWsRef.current = ws;
+
+    ws.onopen = () => {
+      if (pausedRef.current) {
+        ws.send(JSON.stringify({ type: "pause" }));
+      }
+    };
 
     ws.onmessage = (ev) => {
       if (typeof ev.data === "string") {
@@ -238,177 +278,58 @@ export function ScreenView({
         }
         return;
       }
-      frameCountRef.current += 1;
-      const nextUrl = URL.createObjectURL(ev.data as Blob);
-      if (prevUrlRef.current) URL.revokeObjectURL(prevUrlRef.current);
-      prevUrlRef.current = nextUrl;
-      setFrameUrl(nextUrl);
-      if (ws.readyState === WebSocket.OPEN) {
+
+      if (ws.readyState === WebSocket.OPEN && !pausedRef.current) {
         const cur = streamPrefsRef.current;
         ws.send(JSON.stringify({ type: "next", maxWidth: cur.maxWidth, quality: cur.quality, fps: cur.fps }));
       }
-    };
 
-    return () => {
-      ws.close();
-      if (prevUrlRef.current) {
-        URL.revokeObjectURL(prevUrlRef.current);
-        prevUrlRef.current = null;
-      }
-    };
-  }, [token, deviceId, deviceSecret, monitorIdx]);
+      frameCountRef.current += 1;
+      const seq = ++drawSeqRef.current;
+      const blob = ev.data as Blob;
 
-  const stopAudioStream = useCallback(() => {
-    if (audioWsRef.current) {
-      try {
-        audioWsRef.current.close();
-      } catch {
-        // ignore
-      }
-      audioWsRef.current = null;
-    }
-    if (silentAudioElRef.current) {
-      try {
-        silentAudioElRef.current.pause();
-        silentAudioElRef.current.removeAttribute("src");
-      } catch {
-        // ignore
-      }
-      silentAudioElRef.current = null;
-    }
-    if (silentWavUrlRef.current) {
-      try {
-        URL.revokeObjectURL(silentWavUrlRef.current);
-      } catch {
-        // ignore
-      }
-      silentWavUrlRef.current = null;
-    }
-    if (audioCtxRef.current) {
-      try {
-        void audioCtxRef.current.close();
-      } catch {
-        // ignore
-      }
-      audioCtxRef.current = null;
-    }
-    nextPlayTimeRef.current = 0;
-  }, []);
-
-  useEffect(() => {
-    if (!audioOn || !token) {
-      stopAudioStream();
-      return;
-    }
-    const proto = window.location.protocol === "https:" ? "wss" : "ws";
-    const qs = new URLSearchParams({ token });
-    if (deviceId) qs.set("device_id", deviceId);
-    if (deviceSecret) qs.set("device_secret", deviceSecret);
-    const url = `${proto}://${window.location.host}/ws/audio?${qs.toString()}`;
-    const ws = new WebSocket(url);
-    ws.binaryType = "arraybuffer";
-    audioWsRef.current = ws;
-
-    ws.onmessage = (ev) => {
-      if (typeof ev.data === "string") {
-        try {
-          const msg = JSON.parse(ev.data);
-          if (msg.type === "audio:meta") {
-            audioMetaRef.current = {
-              sampleRate: Number(msg.sampleRate) || 48000,
-              channels: Number(msg.channels) || 2,
-            };
+      if (typeof createImageBitmap === "function") {
+        void createImageBitmap(blob)
+          .then((bitmap) => {
+            if (seq !== drawSeqRef.current) {
+              bitmap.close();
+              return;
+            }
+            drawFrameToCanvas(bitmap.width, bitmap.height, (ctx) => ctx.drawImage(bitmap, 0, 0));
+            bitmap.close();
+          })
+          .catch(() => undefined);
+      } else if (typeof URL.createObjectURL === "function") {
+        const objUrl = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+          if (seq === drawSeqRef.current) {
+            drawFrameToCanvas(img.naturalWidth, img.naturalHeight, (ctx) => ctx.drawImage(img, 0, 0));
           }
-        } catch {
-          // ignore
-        }
-        return;
+          URL.revokeObjectURL(objUrl);
+        };
+        img.onerror = () => URL.revokeObjectURL(objUrl);
+        img.src = objUrl;
       }
-      const ctx = audioCtxRef.current;
-      if (!ctx || ctx.state === "closed") return;
-      if (ctx.state === "suspended") void ctx.resume();
-
-      const bufBytes = ev.data as ArrayBuffer;
-      const evenLen = bufBytes.byteLength - (bufBytes.byteLength % 2);
-      if (evenLen <= 0) return;
-      const pcm = new Int16Array(bufBytes, 0, evenLen / 2);
-      const { sampleRate, channels } = audioMetaRef.current;
-      const frames = Math.floor(pcm.length / channels);
-      if (frames <= 0) return;
-
-      const audioBuf = ctx.createBuffer(channels, frames, sampleRate);
-      for (let ch = 0; ch < channels; ch++) {
-        const out = audioBuf.getChannelData(ch);
-        for (let i = 0; i < frames; i++) {
-          out[i] = pcm[i * channels + ch] / 32768;
-        }
-      }
-
-      const src = ctx.createBufferSource();
-      src.buffer = audioBuf;
-      src.connect(ctx.destination);
-
-      const now = ctx.currentTime;
-      if (nextPlayTimeRef.current < now || nextPlayTimeRef.current > now + 0.25) {
-        nextPlayTimeRef.current = now + 0.05;
-      }
-      src.start(nextPlayTimeRef.current);
-      nextPlayTimeRef.current += audioBuf.duration;
     };
 
     return () => {
-      stopAudioStream();
+      drawSeqRef.current += 1;
+      if (screenWsRef.current === ws) {
+        screenWsRef.current = null;
+      }
+      ws.close();
     };
-  }, [audioOn, token, deviceId, deviceSecret, stopAudioStream]);
+  }, [token, deviceId, deviceSecret, monitorIdx, drawFrameToCanvas]);
 
   const toggleAudio = () => {
     resetHudAutoHide();
-    if (!audioOn) {
-      try {
-        const nav = navigator as Navigator & { audioSession?: { type: string } };
-        if (nav.audioSession) {
-          nav.audioSession.type = "playback";
-        }
-      } catch {
-        // ignore unsupported browser
-      }
-      try {
-        const wavUrl = createSilentWavUrl();
-        if (wavUrl) {
-          silentWavUrlRef.current = wavUrl;
-          const el = document.createElement("audio");
-          el.src = wavUrl;
-          el.loop = true;
-          el.setAttribute("playsinline", "true");
-          el.volume = 0.01;
-          void el.play().catch(() => undefined);
-          silentAudioElRef.current = el;
-        }
-      } catch {
-        // ignore in JSDOM
-      }
+    toggleBridgeAudio();
+  };
 
-      const AudioCtor =
-        window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtor) {
-        const ctx = new AudioCtor();
-        // Synchronously play 1 silent frame inside tap gesture to unlock iOS Safari WebAudio
-        try {
-          const silentBuf = ctx.createBuffer(1, 1, ctx.sampleRate || 48000);
-          const src = ctx.createBufferSource();
-          src.buffer = silentBuf;
-          src.connect(ctx.destination);
-          src.start(0);
-        } catch {
-          // ignore
-        }
-        void ctx.resume();
-        audioCtxRef.current = ctx;
-      }
-      setAudioOn(true);
-    } else {
-      setAudioOn(false);
-    }
+  const toggleManualPause = () => {
+    resetHudAutoHide();
+    setManualPaused((p) => !p);
   };
 
   const toggleFullscreen = () => {
@@ -471,10 +392,10 @@ export function ScreenView({
   };
 
   const mapNormAndAbs = (clientX: number, clientY: number) => {
-    const img = imgRef.current;
+    const surface = canvasRef.current;
     const mon = currentMonRef.current;
-    if (!img) return { nx: 0.5, ny: 0.5, x: mon.left, y: mon.top };
-    const r = img.getBoundingClientRect();
+    if (!surface) return { nx: 0.5, ny: 0.5, x: mon.left, y: mon.top };
+    const r = surface.getBoundingClientRect();
     const vx = Math.max(0, Math.min(1, (clientX - r.left) / Math.max(1, r.width)));
     const vy = Math.max(0, Math.min(1, (clientY - r.top) / Math.max(1, r.height)));
     const nx = rotated90 ? vy : vx;
@@ -803,76 +724,83 @@ export function ScreenView({
               }`
         }
       >
-        {frameUrl ? (
-          <div
-            onPointerDown={onSurfacePointerDown}
-            onPointerMove={onSurfacePointerMove}
-            onPointerUp={onSurfacePointerUp}
-            onPointerCancel={onSurfacePointerUp}
-            style={computeStageBoxStyle()}
-            className={`relative inline-flex items-center justify-center ${
-              zoom2x ? "touch-auto" : "touch-none"
-            } select-none`}
-          >
-            <img
-              ref={imgRef}
-              src={frameUrl}
-              alt={t.liveScreenTitle}
-              draggable={false}
-              onLoad={(e) => {
-                const nw = e.currentTarget.naturalWidth;
-                const nh = e.currentTarget.naturalHeight;
-                if (nw > 0 && nh > 0) setImgAspect(nw / nh);
-              }}
-              onClick={(e) => {
-                if (!zoom2x || locked || mouseMode === "off") return;
-                const pt = mapNormAndAbs(e.clientX, e.clientY);
-                send("input:mouse_click_at", { x: pt.x, y: pt.y, button: "left" });
-                triggerRipple(pt.nx, pt.ny);
-              }}
-              style={zoom2x ? { width: "185vw", maxWidth: "none" } : undefined}
-              className={zoom2x ? "h-auto cursor-crosshair select-none" : "w-full h-full object-fill select-none"}
-            />
-            {mouseMode !== "off" && cursor.inside && (
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 24 24"
-                style={{ left: `${cursor.x * 100}%`, top: `${cursor.y * 100}%` }}
-                className="w-5 h-5 absolute pointer-events-none -translate-x-0.5 -translate-y-0.5 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]"
-              >
-                <path
-                  d="M4 2 L4 19 L8.5 14.5 L12 21 L14.5 19.7 L11 13.5 L17 13.5 Z"
-                  fill="#ffffff"
-                  stroke="#000000"
-                  strokeWidth="1.5"
-                />
-              </svg>
-            )}
-            {ripple && (
-              <span
-                style={{ left: `${ripple.x * 100}%`, top: `${ripple.y * 100}%` }}
-                className="w-6 h-6 -ml-3 -mt-3 rounded-full border-2 border-[#E11D48] bg-[#E11D48]/30 absolute pointer-events-none animate-ping"
+        <div
+          onPointerDown={onSurfacePointerDown}
+          onPointerMove={onSurfacePointerMove}
+          onPointerUp={onSurfacePointerUp}
+          onPointerCancel={onSurfacePointerUp}
+          style={computeStageBoxStyle()}
+          className={`relative inline-flex items-center justify-center ${
+            zoom2x ? "touch-auto" : "touch-none"
+          } select-none ${hasFrame ? "" : "opacity-0"}`}
+        >
+          <canvas
+            ref={canvasRef}
+            aria-label={t.liveScreenTitle}
+            onClick={(e) => {
+              if (!zoom2x || locked || mouseMode === "off") return;
+              const pt = mapNormAndAbs(e.clientX, e.clientY);
+              send("input:mouse_click_at", { x: pt.x, y: pt.y, button: "left" });
+              triggerRipple(pt.nx, pt.ny);
+            }}
+            style={zoom2x ? { width: "185vw", maxWidth: "none" } : undefined}
+            className={zoom2x ? "h-auto cursor-crosshair select-none" : "w-full h-full block select-none"}
+          />
+          {mouseMode !== "off" && cursor.inside && (
+            <svg
+              aria-hidden="true"
+              viewBox="0 0 24 24"
+              style={{ left: `${cursor.x * 100}%`, top: `${cursor.y * 100}%` }}
+              className="w-5 h-5 absolute pointer-events-none -translate-x-0.5 -translate-y-0.5 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]"
+            >
+              <path
+                d="M4 2 L4 19 L8.5 14.5 L12 21 L14.5 19.7 L11 13.5 L17 13.5 Z"
+                fill="#ffffff"
+                stroke="#000000"
+                strokeWidth="1.5"
               />
-            )}
+            </svg>
+          )}
+          {ripple && (
+            <span
+              style={{ left: `${ripple.x * 100}%`, top: `${ripple.y * 100}%` }}
+              className="w-6 h-6 -ml-3 -mt-3 rounded-full border-2 border-[#E11D48] bg-[#E11D48]/30 absolute pointer-events-none animate-ping"
+            />
+          )}
+        </div>
+        {isPaused ? (
+          <div className="absolute inset-0 bg-black/75 backdrop-blur-sm flex flex-col items-center justify-center gap-2 text-center px-6">
+            <span className="text-xs font-medium text-slate-200">{t.screenPausedOverlay}</span>
           </div>
-        ) : (
-          <div className="h-52 flex items-center justify-center text-xs text-slate-500">
+        ) : !hasFrame ? (
+          <div className="absolute inset-0 flex items-center justify-center text-xs text-slate-500">
             {t.screenConnecting}
           </div>
-        )}
+        ) : null}
       </div>
 
       {/* Normal Mode Controls (cleanly grouped outside Fullscreen) */}
       {!fullscreen && (
         <>
-          <div className="flex items-center justify-between gap-2 order-first">
-            <div className="flex items-center gap-2 min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 order-first">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
               <span className="text-sm font-semibold text-slate-100 whitespace-nowrap">{t.liveScreenTitle}</span>
-              {liveFps > 0 && (
+              {liveFps > 0 && !isPaused && (
                 <span className="px-2 py-0.5 rounded-md bg-[#181818] text-[11px] font-medium text-emerald-400 tabular-mono whitespace-nowrap">
                   {liveFps} FPS
                 </span>
               )}
+              <button
+                type="button"
+                aria-label={manualPaused ? t.screenResumeBtn : t.screenPauseBtn}
+                onClick={toggleManualPause}
+                className={`min-h-[40px] px-2.5 rounded-xl text-xs flex items-center gap-1 font-medium whitespace-nowrap ${
+                  manualPaused ? "bg-amber-600 text-white" : "bg-[#181818] text-slate-300 border border-white/10"
+                }`}
+              >
+                {manualPaused ? <Play size={14} weight="fill" /> : <Pause size={14} />}
+                <span>{manualPaused ? t.screenResumeBtn : t.screenPauseBtn}</span>
+              </button>
               <button
                 type="button"
                 onClick={toggleAudio}
@@ -1018,16 +946,28 @@ export function ScreenView({
                   </button>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={toggleAudio}
-                  className={`min-h-[40px] px-3 rounded-xl text-xs flex items-center gap-1.5 font-medium whitespace-nowrap ${
-                    audioOn ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200"
-                  }`}
-                >
-                  {audioOn ? <SpeakerHigh size={15} weight="fill" /> : <SpeakerSlash size={15} />}
-                  {audioOn ? t.screenAudioOn : t.screenAudioOff}
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label={manualPaused ? t.screenResumeBtn : t.screenPauseBtn}
+                    onClick={toggleManualPause}
+                    className={`min-h-[40px] px-2.5 rounded-xl text-xs flex items-center gap-1 font-medium whitespace-nowrap ${
+                      manualPaused ? "bg-amber-600 text-white" : "bg-[#181818] text-slate-200"
+                    }`}
+                  >
+                    {manualPaused ? <Play size={14} weight="fill" /> : <Pause size={14} />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleAudio}
+                    className={`min-h-[40px] px-3 rounded-xl text-xs flex items-center gap-1.5 font-medium whitespace-nowrap ${
+                      audioOn ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200"
+                    }`}
+                  >
+                    {audioOn ? <SpeakerHigh size={15} weight="fill" /> : <SpeakerSlash size={15} />}
+                    {audioOn ? t.screenAudioOn : t.screenAudioOff}
+                  </button>
+                </div>
               </div>
 
               <div className="fixed bottom-3 inset-x-3 z-50 flex flex-col gap-2 bg-black/75 backdrop-blur-md border border-white/10 rounded-2xl p-2 safe-bottom">

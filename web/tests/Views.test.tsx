@@ -150,6 +150,55 @@ describe("TrackpadView, TabsView and SystemView", () => {
     expect(screen.queryByRole("button", { name: /Rotate 90/i })).not.toBeInTheDocument();
   });
 
+  it("pauses /ws/screen on manual pause button and document visibilitychange, and renders canvas surface", () => {
+    const origWs = globalThis.WebSocket;
+    const origVisDesc = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    const sentPayloads: string[] = [];
+
+    class MockScreenWs {
+      static OPEN = 1;
+      readyState = 1;
+      binaryType = "blob";
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      send = (data: string) => {
+        sentPayloads.push(data);
+      };
+      close = () => {};
+    }
+
+    globalThis.WebSocket = MockScreenWs as unknown as typeof WebSocket;
+    try {
+      const send = vi.fn();
+      const { container } = render(<ScreenView token="tok" send={send} locale="en" sensitivity={2.0} />);
+      expect(container.querySelector("canvas")).toBeInTheDocument();
+
+      const pauseBtn = screen.getByRole("button", { name: /Pause Screen/i });
+      fireEvent.click(pauseBtn);
+      expect(sentPayloads.some((p) => JSON.parse(p).type === "pause")).toBe(true);
+      expect(screen.getByText(/Screen stream paused/i)).toBeInTheDocument();
+
+      const resumeBtn = screen.getByRole("button", { name: /Resume Screen/i });
+      fireEvent.click(resumeBtn);
+      expect(sentPayloads.some((p) => JSON.parse(p).type === "resume")).toBe(true);
+
+      sentPayloads.length = 0;
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+      fireEvent(document, new Event("visibilitychange"));
+      expect(sentPayloads.some((p) => JSON.parse(p).type === "pause")).toBe(true);
+
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
+      fireEvent(document, new Event("visibilitychange"));
+      expect(sentPayloads.some((p) => JSON.parse(p).type === "resume")).toBe(true);
+    } finally {
+      globalThis.WebSocket = origWs;
+      if (origVisDesc) {
+        Object.defineProperty(document, "visibilityState", origVisDesc);
+      } else {
+        delete (document as unknown as Record<string, unknown>).visibilityState;
+      }
+    }
+  });
+
   it("triggers sleep timer start", () => {
     const send = vi.fn();
     render(

@@ -254,6 +254,7 @@ export function App() {
             deviceId={deviceId}
             deviceSecret={deviceSecret}
             sensitivity={sensitivity}
+            audioBridge={audioBridge}
             send={send}
             locale={locale}
           />
