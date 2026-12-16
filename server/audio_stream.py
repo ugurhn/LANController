@@ -151,7 +151,7 @@ async def stream_wasapi_loopback_pcm(
 
     chunk_sec = max(0.005, min(0.05, float(chunk_ms) / 1000.0))
     loop = asyncio.get_running_loop()
-    queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=8)
+    queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=24)
     pa = None
     sys_stream = None
     mic_stream = None
