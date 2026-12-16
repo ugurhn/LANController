@@ -652,7 +652,7 @@ def create_app(
             "sampleRate": 48000,
             "channels": 2,
             "format": selected_codec,
-            "chunkMs": 10,
+            "chunkMs": 20,
             "micEnabled": cfg.mic_stream_enabled,
         })
         stream = audio_stream_factory()

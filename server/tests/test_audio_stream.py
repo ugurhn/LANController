@@ -6,6 +6,7 @@ from server.app import create_app
 from server.audio_stream import (
     decode_ulaw,
     encode_ulaw,
+    float32_to_pcm16,
     mix_pcm16,
     resample_pcm16,
     stream_wasapi_loopback_pcm,
@@ -48,9 +49,19 @@ def test_encode_and_decode_ulaw_halves_size_and_preserves_polarity():
     assert encode_ulaw(b"") == b""
 
 
-def test_stream_wasapi_defaults_to_10ms_chunks():
+def test_float32_to_pcm16_clamps_overshoots_without_wraparound():
+    raw_f32 = struct.pack("<4f", -1.5, -0.5, 0.5, 1.8)
+    pcm = float32_to_pcm16(raw_f32)
+    s0, s1, s2, s3 = struct.unpack("<4h", pcm)
+    assert s0 == -32767
+    assert -16500 <= s1 <= -16200
+    assert 16200 <= s2 <= 16500
+    assert s3 == 32767
+
+
+def test_stream_wasapi_defaults_to_20ms_chunks():
     sig = inspect.signature(stream_wasapi_loopback_pcm)
-    assert sig.parameters["chunk_ms"].default == 10
+    assert sig.parameters["chunk_ms"].default == 20
 
 
 def test_ws_audio_requires_token_and_streams_meta_and_pcm():
@@ -72,13 +83,13 @@ def test_ws_audio_requires_token_and_streams_meta_and_pcm():
         assert meta["sampleRate"] == 48000
         assert meta["channels"] == 2
         assert meta["format"] == "s16le"
-        assert meta["chunkMs"] == 10
+        assert meta["chunkMs"] == 20
         chunk = ws.receive_bytes()
         assert len(chunk) == 64
 
     with client.websocket_connect("/ws/audio?token=123456&codec=ulaw") as ws:
         meta = ws.receive_json()
         assert meta["format"] == "ulaw"
-        assert meta["chunkMs"] == 10
+        assert meta["chunkMs"] == 20
         chunk = ws.receive_bytes()
         assert len(chunk) == 32

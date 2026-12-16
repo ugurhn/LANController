@@ -201,9 +201,21 @@ export function App() {
       {audioBridge.audioOn && (
         <div className="px-4 py-1.5 bg-[#0C0C0D] border-b border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px]">
           <span className="text-slate-300 truncate">
-            {t.audioBtHint.replace("{ms}", String(audioBridge.bufferMs || 20))}
+            {t.audioBtHint.replace("{ms}", String(audioBridge.bufferMs || audioBridge.leadMs))}
           </span>
           <div className="flex items-center gap-1.5 shrink-0">
+            {[55, 85, 140].map((msOpt) => (
+              <button
+                key={msOpt}
+                type="button"
+                onClick={() => audioBridge.setLeadMs(msOpt)}
+                className={`min-h-[28px] px-1.5 rounded-md font-medium tabular-mono ${
+                  audioBridge.leadMs === msOpt ? "bg-emerald-600 text-white" : "bg-[#181818] text-slate-300"
+                }`}
+              >
+                {msOpt}ms
+              </button>
+            ))}
             <button
               type="button"
               onClick={() => audioBridge.setCodec("s16le")}

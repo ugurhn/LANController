@@ -7,6 +7,11 @@ import threading
 from typing import Any, AsyncIterator, Callable
 import warnings
 
+try:
+    import numpy as np
+except ImportError:
+    np = None  # type: ignore
+
 with warnings.catch_warnings():
     warnings.simplefilter("ignore", DeprecationWarning)
     try:
@@ -68,6 +73,22 @@ def decode_ulaw(ulaw: bytes) -> bytes:
     if audioop is not None:
         return audioop.ulaw2lin(ulaw, 2)
     return _decode_ulaw_py(ulaw)
+
+
+def float32_to_pcm16(data: bytes) -> bytes:
+    """Convert interleaved 32-bit IEEE float audio to s16le PCM with [-1.0, 1.0] soft clamping."""
+    n = len(data) - (len(data) % 4)
+    if n <= 0:
+        return b""
+    if np is not None:
+        arr = np.frombuffer(data[:n], dtype=np.float32)
+        clipped = np.clip(arr, -1.0, 1.0)
+        return np.rint(clipped * 32767.0).astype("<i2").tobytes()
+    out = array.array("h")
+    for (s,) in struct.iter_unpack("<f", data[:n]):
+        clamped = -1.0 if s < -1.0 else (1.0 if s > 1.0 else s)
+        out.append(int(round(clamped * 32767.0)))
+    return out.tobytes()
 
 
 def mix_pcm16(primary: bytes, secondary: bytes) -> bytes:
@@ -142,7 +163,7 @@ async def stream_wasapi_loopback_pcm(
     target_rate: int = 48000,
     target_channels: int = 2,
     mic_enabled_fn: Callable[[], bool] | None = None,
-    chunk_ms: int = 10,
+    chunk_ms: int = 20,
 ) -> AsyncIterator[bytes]:
     try:
         import pyaudiowpatch as pyaudio
@@ -151,7 +172,7 @@ async def stream_wasapi_loopback_pcm(
 
     chunk_sec = max(0.005, min(0.05, float(chunk_ms) / 1000.0))
     loop = asyncio.get_running_loop()
-    queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=24)
+    queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=16)
     pa = None
     sys_stream = None
     mic_stream = None
@@ -235,12 +256,24 @@ async def stream_wasapi_loopback_pcm(
         )
         src_rate = max(8000, int(loopback["defaultSampleRate"]))
         src_channels = max(1, min(2, int(loopback["maxInputChannels"])))
-        frames_per_buf = max(128, int(src_rate * chunk_sec))
+        frames_per_buf = max(256, int(src_rate * chunk_sec))
+        try:
+            use_float_lb = bool(
+                pa.is_format_supported(
+                    src_rate,
+                    input_device=int(loopback["index"]),
+                    input_channels=src_channels,
+                    input_format=pyaudio.paFloat32,
+                )
+            )
+        except Exception:
+            use_float_lb = False
 
         def sys_cb(in_data, _frame_count, _time_info, _status):
             if in_data:
+                pcm_raw = float32_to_pcm16(in_data) if use_float_lb else in_data
                 converted, next_state = resample_pcm16(
-                    in_data,
+                    pcm_raw,
                     src_rate=src_rate,
                     src_channels=src_channels,
                     target_rate=target_rate,
@@ -263,7 +296,7 @@ async def stream_wasapi_loopback_pcm(
             return (None, pyaudio.paContinue)
 
         sys_stream = pa.open(
-            format=pyaudio.paInt16,
+            format=pyaudio.paFloat32 if use_float_lb else pyaudio.paInt16,
             channels=src_channels,
             rate=src_rate,
             input=True,

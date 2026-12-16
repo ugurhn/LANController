@@ -5,12 +5,16 @@ export type AudioCodec = "s16le" | "ulaw";
 export interface AudioBridgeController {
   audioOn: boolean;
   codec: AudioCodec;
+  leadMs: number;
   bufferMs: number;
   toggleAudio: () => void;
   setCodec: (next: AudioCodec) => void;
+  setLeadMs: (ms: number) => void;
 }
 
 const AUDIO_CODEC_KEY = "lc_audio_codec";
+const AUDIO_LEAD_KEY = "lc_audio_lead";
+const BATCH_FRAMES = 2048; // 16 * 128 WebAudio render quanta (~42.6ms @ 48kHz, ~46.4ms @ 44.1kHz)
 
 const ULAW_TO_FLOAT_LUT = (() => {
   const lut = new Float32Array(256);
@@ -92,21 +96,28 @@ export class StereoRingBuffer {
   private lastR = 0;
   private srcRate: number;
   private outRate: number;
+  private leadMs: number;
   private startSamples: number;
   private hardCapSamples: number;
 
-  constructor(srcRate = 48000, outRate = 48000) {
+  constructor(srcRate = 48000, outRate = 48000, leadMs = 85) {
     this.srcRate = Math.max(8000, srcRate);
     this.outRate = Math.max(8000, outRate);
-    this.startSamples = Math.round(this.srcRate * 0.045);
-    this.hardCapSamples = Math.round(this.srcRate * 0.28);
+    this.leadMs = Math.max(30, Math.min(200, leadMs));
+    this.startSamples = Math.round(this.srcRate * (this.leadMs / 1000));
+    this.hardCapSamples = Math.round(this.srcRate * Math.max(0.32, (this.leadMs + 180) / 1000));
   }
 
-  setRates(srcRate: number, outRate: number): void {
+  setConfig(srcRate: number, outRate: number, leadMs: number): void {
     this.srcRate = Math.max(8000, srcRate);
     this.outRate = Math.max(8000, outRate);
-    this.startSamples = Math.round(this.srcRate * 0.045);
-    this.hardCapSamples = Math.round(this.srcRate * 0.28);
+    this.leadMs = Math.max(30, Math.min(200, leadMs));
+    this.startSamples = Math.round(this.srcRate * (this.leadMs / 1000));
+    this.hardCapSamples = Math.round(this.srcRate * Math.max(0.32, (this.leadMs + 180) / 1000));
+  }
+
+  resetFade(): void {
+    this.fadeGain = 0;
   }
 
   getBufferMs(): number {
@@ -122,6 +133,16 @@ export class StereoRingBuffer {
     this.fadeGain = 0;
     this.lastL = 0;
     this.lastR = 0;
+  }
+
+  canPullBatch(outFrames: number): boolean {
+    const needed = Math.ceil(outFrames * (this.srcRate / this.outRate) * 1.03) + 4;
+    if (!this.primed) {
+      if (this.count < Math.max(this.startSamples, needed)) return false;
+      this.primed = true;
+      this.fadeGain = 0;
+    }
+    return this.count >= needed;
   }
 
   push(lArr: Float32Array, rArr?: Float32Array): void {
@@ -163,11 +184,14 @@ export class StereoRingBuffer {
       return;
     }
 
+    const highThreshold = (this.leadMs + 55) / 1000;
+    const midThreshold = (this.leadMs + 25) / 1000;
+    const lowThreshold = Math.max(0.018, (this.leadMs - 30) / 1000);
     const bufSec = this.count / this.srcRate;
     let speed = 1.0;
-    if (bufSec > 0.14) speed = 1.02;
-    else if (bufSec > 0.09) speed = 1.01;
-    else if (bufSec < 0.02) speed = 0.992;
+    if (bufSec > highThreshold) speed = 1.02;
+    else if (bufSec > midThreshold) speed = 1.01;
+    else if (bufSec < lowThreshold) speed = 0.992;
 
     const step = (this.srcRate / this.outRate) * speed;
 
@@ -210,27 +234,27 @@ export class StereoRingBuffer {
 
 function createSilentWavUrl(): string | null {
   try {
-    const sampleRate = 8000;
-    const samples = 4000;
-    const buf = new ArrayBuffer(44 + samples);
+    const sampleRate = 48000;
+    const frames = 24000; // 0.5s 16-bit zero silence matching hardware 48kHz
+    const dataBytes = frames * 4;
+    const buf = new ArrayBuffer(44 + dataBytes);
     const v = new DataView(buf);
     const writeStr = (off: number, s: string) => {
       for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i));
     };
     writeStr(0, "RIFF");
-    v.setUint32(4, 36 + samples, true);
+    v.setUint32(4, 36 + dataBytes, true);
     writeStr(8, "WAVE");
     writeStr(12, "fmt ");
     v.setUint32(16, 16, true);
     v.setUint16(20, 1, true);
-    v.setUint16(22, 1, true);
+    v.setUint16(22, 2, true);
     v.setUint32(24, sampleRate, true);
-    v.setUint32(28, sampleRate, true);
-    v.setUint16(32, 1, true);
-    v.setUint16(34, 8, true);
+    v.setUint32(28, sampleRate * 4, true);
+    v.setUint16(32, 4, true);
+    v.setUint16(34, 16, true);
     writeStr(36, "data");
-    v.setUint32(40, samples, true);
-    new Uint8Array(buf, 44).fill(0x80);
+    v.setUint32(40, dataBytes, true);
     return URL.createObjectURL(new Blob([buf], { type: "audio/wav" }));
   } catch {
     return null;
@@ -254,20 +278,22 @@ class PcmRingProcessor extends AudioWorkletProcessor {
     this.lastL = 0;
     this.lastR = 0;
     this.srcRate = 48000;
+    this.leadMs = 85;
     this.ticks = 0;
     this.port.onmessage = (ev) => {
       const msg = ev.data;
       if (!msg) return;
-      if (msg.srcRate) {
-        this.srcRate = Math.max(8000, msg.srcRate);
+      if (msg.srcRate || msg.leadMs) {
+        if (msg.srcRate) this.srcRate = Math.max(8000, msg.srcRate);
+        if (msg.leadMs) this.leadMs = Math.max(30, Math.min(200, msg.leadMs));
         return;
       }
       if (!msg.length) return;
       const lArr = msg[0];
       const rArr = msg[1] || msg[0];
       const n = lArr.length;
-      const startSamples = Math.round(this.srcRate * 0.045);
-      const hardCap = Math.round(this.srcRate * 0.28);
+      const startSamples = Math.round(this.srcRate * (this.leadMs / 1000));
+      const hardCap = Math.round(this.srcRate * Math.max(0.32, (this.leadMs + 180) / 1000));
       if (this.count + n > hardCap) {
         const keep = Math.max(0, startSamples - n);
         const drop = Math.max(0, this.count - keep);
@@ -302,11 +328,14 @@ class PcmRingProcessor extends AudioWorkletProcessor {
         if (outR !== outL) outR[i] = this.lastR;
       }
     } else {
+      const highThreshold = (this.leadMs + 55) / 1000;
+      const midThreshold = (this.leadMs + 25) / 1000;
+      const lowThreshold = Math.max(0.018, (this.leadMs - 30) / 1000);
       const bufSec = this.count / this.srcRate;
       let speed = 1.0;
-      if (bufSec > 0.14) speed = 1.02;
-      else if (bufSec > 0.09) speed = 1.01;
-      else if (bufSec < 0.02) speed = 0.992;
+      if (bufSec > highThreshold) speed = 1.02;
+      else if (bufSec > midThreshold) speed = 1.01;
+      else if (bufSec < lowThreshold) speed = 0.992;
       const step = (this.srcRate / sampleRate) * speed;
       for (let i = 0; i < frames; i++) {
         if (this.count < 2) {
@@ -339,7 +368,7 @@ class PcmRingProcessor extends AudioWorkletProcessor {
       }
     }
     this.ticks++;
-    if ((this.ticks & 63) === 0) {
+    if ((this.ticks & 127) === 0) {
       this.port.postMessage({ bufferMs: Math.round((this.count / this.srcRate) * 1000) });
     }
     return true;
@@ -365,13 +394,24 @@ export function useAudioBridge({
       return "s16le";
     }
   });
+  const [leadMs, setLeadMsState] = useState<number>(() => {
+    try {
+      const v = Number(localStorage.getItem(AUDIO_LEAD_KEY));
+      return v === 55 || v === 85 || v === 140 ? v : 85;
+    } catch {
+      return 85;
+    }
+  });
   const [bufferMs, setBufferMs] = useState(0);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const ringRef = useRef<StereoRingBuffer>(new StereoRingBuffer(48000, 48000));
-  const scriptNodeRef = useRef<ScriptProcessorNode | null>(null);
-  const dummyOscRef = useRef<OscillatorNode | null>(null);
-  const dummyGainRef = useRef<GainNode | null>(null);
+  const ringRef = useRef<StereoRingBuffer>(new StereoRingBuffer(48000, 48000, leadMs));
+  const scratchLRef = useRef<Float32Array>(new Float32Array(BATCH_FRAMES));
+  const scratchRRef = useRef<Float32Array>(new Float32Array(BATCH_FRAMES));
+  const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set());
+  const schedOriginRef = useRef<number | null>(null);
+  const schedFramesRef = useRef<number>(0);
+
   const workletNodeRef = useRef<AudioWorkletNode | null>(null);
   const workletUrlRef = useRef<string | null>(null);
   const silentAudioElRef = useRef<HTMLAudioElement | null>(null);
@@ -382,7 +422,10 @@ export function useAudioBridge({
     channels: 2,
     format: codec,
   });
+  const leadMsRef = useRef(leadMs);
+  leadMsRef.current = leadMs;
   const lastUiReportRef = useRef(0);
+  const lastReportedMsRef = useRef(0);
 
   const setCodec = useCallback((next: AudioCodec) => {
     setCodecState(next);
@@ -393,33 +436,37 @@ export function useAudioBridge({
     }
   }, []);
 
+  const setLeadMs = useCallback((next: number) => {
+    const clean = next <= 60 ? 55 : next >= 120 ? 140 : 85;
+    setLeadMsState(clean);
+    leadMsRef.current = clean;
+    ringRef.current.setConfig(metaRef.current.sampleRate, audioCtxRef.current?.sampleRate || 48000, clean);
+    if (workletNodeRef.current) {
+      workletNodeRef.current.port.postMessage({ leadMs: clean });
+    }
+    try {
+      localStorage.setItem(AUDIO_LEAD_KEY, String(clean));
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const stopScheduledSources = useCallback(() => {
+    for (const src of activeSourcesRef.current) {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // ignore
+      }
+    }
+    activeSourcesRef.current.clear();
+    schedOriginRef.current = null;
+    schedFramesRef.current = 0;
+  }, []);
+
   const teardownGraphNodes = useCallback(() => {
-    if (dummyOscRef.current) {
-      try {
-        dummyOscRef.current.stop();
-        dummyOscRef.current.disconnect();
-      } catch {
-        // ignore
-      }
-      dummyOscRef.current = null;
-    }
-    if (dummyGainRef.current) {
-      try {
-        dummyGainRef.current.disconnect();
-      } catch {
-        // ignore
-      }
-      dummyGainRef.current = null;
-    }
-    if (scriptNodeRef.current) {
-      try {
-        scriptNodeRef.current.onaudioprocess = null;
-        scriptNodeRef.current.disconnect();
-      } catch {
-        // ignore
-      }
-      scriptNodeRef.current = null;
-    }
+    stopScheduledSources();
     if (workletNodeRef.current) {
       try {
         workletNodeRef.current.disconnect();
@@ -436,7 +483,7 @@ export function useAudioBridge({
       }
       workletUrlRef.current = null;
     }
-  }, []);
+  }, [stopScheduledSources]);
 
   const stopAudioStream = useCallback(
     (closeContext: boolean) => {
@@ -507,37 +554,7 @@ export function useAudioBridge({
     audioWsRef.current = ws;
 
     const ctx = audioCtxRef.current;
-    ringRef.current.setRates(metaRef.current.sampleRate, ctx?.sampleRate || 48000);
-
-    const mountContinuousScriptNode = (activeCtx: AudioContext) => {
-      if (scriptNodeRef.current || typeof activeCtx.createScriptProcessor !== "function") return;
-      const scriptNode = activeCtx.createScriptProcessor(1024, 1, 2);
-      const osc = activeCtx.createOscillator();
-      const zeroGain = activeCtx.createGain();
-      zeroGain.gain.value = 0;
-
-      scriptNode.onaudioprocess = (ev) => {
-        const outBuf = ev.outputBuffer;
-        const outL = outBuf.getChannelData(0);
-        const outR = outBuf.numberOfChannels > 1 ? outBuf.getChannelData(1) : outL;
-        ringRef.current.pull(outL, outR);
-        const nowMs = performance.now();
-        if (nowMs - lastUiReportRef.current > 240) {
-          lastUiReportRef.current = nowMs;
-          setBufferMs(ringRef.current.getBufferMs());
-        }
-      };
-
-      // Feed an active zero-gain oscillator so iOS WebKit never prunes the 1-input audio graph
-      osc.connect(zeroGain);
-      zeroGain.connect(scriptNode);
-      scriptNode.connect(activeCtx.destination);
-      osc.start();
-
-      dummyOscRef.current = osc;
-      dummyGainRef.current = zeroGain;
-      scriptNodeRef.current = scriptNode;
-    };
+    ringRef.current.setConfig(metaRef.current.sampleRate, ctx?.sampleRate || 48000, leadMsRef.current);
 
     const canUseWorklet =
       Boolean(ctx) &&
@@ -560,25 +577,76 @@ export function useAudioBridge({
               numberOfOutputs: 1,
               outputChannelCount: [2],
             });
-            node.port.postMessage({ srcRate: metaRef.current.sampleRate });
+            node.port.postMessage({ srcRate: metaRef.current.sampleRate, leadMs: leadMsRef.current });
             node.port.onmessage = (ev) => {
               const ms = Number(ev.data?.bufferMs);
-              if (Number.isFinite(ms)) setBufferMs(ms);
+              if (Number.isFinite(ms) && Math.abs(ms - lastReportedMsRef.current) >= 8) {
+                lastReportedMsRef.current = ms;
+                setBufferMs(ms);
+              }
             };
             node.connect(audioCtxRef.current.destination);
             workletNodeRef.current = node;
           })
           .catch(() => {
             workletNodeRef.current = null;
-            if (!cancelled && audioCtxRef.current) mountContinuousScriptNode(audioCtxRef.current);
           });
       } catch {
         workletNodeRef.current = null;
-        mountContinuousScriptNode(ctx);
       }
-    } else if (ctx) {
-      mountContinuousScriptNode(ctx);
     }
+
+    const flushQuantumBatches = (activeCtx: AudioContext, channels: number) => {
+      const outRate = activeCtx.sampleRate || 48000;
+      const ring = ringRef.current;
+      const now = activeCtx.currentTime;
+      const outL = scratchLRef.current;
+      const outR = scratchRRef.current;
+      const maxScheduledAhead = Math.max(0.24, (leadMsRef.current + 140) / 1000);
+
+      while (ring.canPullBatch(BATCH_FRAMES)) {
+        const currentEnd =
+          schedOriginRef.current !== null
+            ? schedOriginRef.current + schedFramesRef.current / outRate
+            : now;
+        if (currentEnd - now > maxScheduledAhead) {
+          break;
+        }
+        if (schedOriginRef.current === null || currentEnd < now + 0.004) {
+          ring.resetFade();
+          schedOriginRef.current = now + Math.max(0.035, (leadMsRef.current * 0.6) / 1000);
+          schedFramesRef.current = 0;
+        }
+        const startAt = schedOriginRef.current + schedFramesRef.current / outRate;
+        ring.pull(outL, outR);
+
+        const audioBuf = activeCtx.createBuffer(channels, BATCH_FRAMES, outRate);
+        audioBuf.getChannelData(0).set(outL);
+        if (channels > 1) {
+          audioBuf.getChannelData(1).set(outR);
+        }
+
+        const src = activeCtx.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(activeCtx.destination);
+        activeSourcesRef.current.add(src);
+        src.onended = () => activeSourcesRef.current.delete(src);
+        src.start(startAt);
+        schedFramesRef.current += BATCH_FRAMES;
+      }
+
+      const nowPerf = performance.now();
+      if (nowPerf - lastUiReportRef.current > 1000) {
+        lastUiReportRef.current = nowPerf;
+        const end =
+          schedOriginRef.current !== null ? schedOriginRef.current + schedFramesRef.current / outRate : now;
+        const totalMs = Math.max(0, Math.round((end - now) * 1000) + ring.getBufferMs());
+        if (Math.abs(totalMs - lastReportedMsRef.current) >= 8) {
+          lastReportedMsRef.current = totalMs;
+          setBufferMs(totalMs);
+        }
+      }
+    };
 
     ws.onmessage = (ev) => {
       if (typeof ev.data === "string") {
@@ -591,9 +659,9 @@ export function useAudioBridge({
               channels: Number(msg.channels) || 2,
               format: msg.format === "ulaw" ? "ulaw" : "s16le",
             };
-            ringRef.current.setRates(sr, audioCtxRef.current?.sampleRate || 48000);
+            ringRef.current.setConfig(sr, audioCtxRef.current?.sampleRate || 48000, leadMsRef.current);
             if (workletNodeRef.current) {
-              workletNodeRef.current.port.postMessage({ srcRate: sr });
+              workletNodeRef.current.port.postMessage({ srcRate: sr, leadMs: leadMsRef.current });
             }
           }
         } catch {
@@ -622,6 +690,7 @@ export function useAudioBridge({
       }
 
       ringRef.current.push(l, r);
+      flushQuantumBatches(activeCtx, channels);
     };
 
     return () => {
@@ -650,7 +719,7 @@ export function useAudioBridge({
           el.src = wavUrl;
           el.loop = true;
           el.setAttribute("playsinline", "true");
-          el.volume = 0.01;
+          el.volume = 0.001;
           void el.play().catch(() => undefined);
           silentAudioElRef.current = el;
         }
@@ -706,8 +775,10 @@ export function useAudioBridge({
   return {
     audioOn,
     codec,
+    leadMs,
     bufferMs,
     toggleAudio,
     setCodec,
+    setLeadMs,
   };
 }
