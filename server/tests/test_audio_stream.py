@@ -1,13 +1,19 @@
+import inspect
+import struct
 import pytest
 from starlette.testclient import TestClient
 from server.app import create_app
-from server.audio_stream import mix_pcm16, resample_pcm16
+from server.audio_stream import (
+    decode_ulaw,
+    encode_ulaw,
+    mix_pcm16,
+    resample_pcm16,
+    stream_wasapi_loopback_pcm,
+)
 from server.config import ServerConfig
 
 
 def test_mix_pcm16_sums_and_clips_safely():
-    import struct
-
     a = struct.pack("<2h", 20000, -25000)
     b = struct.pack("<2h", 20000, -15000)
     mixed = mix_pcm16(a, b)
@@ -28,6 +34,25 @@ def test_resample_pcm16_converts_96k_stereo_and_48k_mono():
     assert len(out_stereo) == 400
 
 
+def test_encode_and_decode_ulaw_halves_size_and_preserves_polarity():
+    pcm = struct.pack("<4h", 0, 16000, -16000, 32000)
+    encoded = encode_ulaw(pcm)
+    assert len(encoded) == 4
+    decoded = decode_ulaw(encoded)
+    assert len(decoded) == 8
+    d0, d1, d2, d3 = struct.unpack("<4h", decoded)
+    assert abs(d0) <= 64
+    assert 14500 <= d1 <= 17500
+    assert -17500 <= d2 <= -14500
+    assert d3 > 30000
+    assert encode_ulaw(b"") == b""
+
+
+def test_stream_wasapi_defaults_to_10ms_chunks():
+    sig = inspect.signature(stream_wasapi_loopback_pcm)
+    assert sig.parameters["chunk_ms"].default == 10
+
+
 def test_ws_audio_requires_token_and_streams_meta_and_pcm():
     cfg = ServerConfig(device_token="123456", extension_secret="ext")
 
@@ -46,5 +71,14 @@ def test_ws_audio_requires_token_and_streams_meta_and_pcm():
         assert meta["type"] == "audio:meta"
         assert meta["sampleRate"] == 48000
         assert meta["channels"] == 2
+        assert meta["format"] == "s16le"
+        assert meta["chunkMs"] == 10
         chunk = ws.receive_bytes()
         assert len(chunk) == 64
+
+    with client.websocket_connect("/ws/audio?token=123456&codec=ulaw") as ws:
+        meta = ws.receive_json()
+        assert meta["format"] == "ulaw"
+        assert meta["chunkMs"] == 10
+        chunk = ws.receive_bytes()
+        assert len(chunk) == 32

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import array
 import asyncio
+import struct
 import threading
 from typing import Any, AsyncIterator, Callable
 import warnings
@@ -12,6 +13,61 @@ with warnings.catch_warnings():
         import audioop  # type: ignore
     except ImportError:
         audioop = None
+
+
+def _encode_ulaw_py(pcm16: bytes) -> bytes:
+    """Pure-Python ITU-T G.711 u-law encoder fallback when audioop is unavailable."""
+    out = bytearray(len(pcm16) // 2)
+    for idx, (sample,) in enumerate(struct.iter_unpack("<h", pcm16)):
+        sign = 0
+        if sample < 0:
+            sign = 0x80
+            sample = -sample
+        if sample > 32635:
+            sample = 32635
+        sample += 0x84
+        exponent = 7
+        mask = 0x4000
+        while exponent > 0 and not (sample & mask):
+            exponent -= 1
+            mask >>= 1
+        mantissa = (sample >> (exponent + 3)) & 0x0F
+        out[idx] = (~(sign | (exponent << 4) | mantissa)) & 0xFF
+    return bytes(out)
+
+
+def _decode_ulaw_py(ulaw: bytes) -> bytes:
+    """Pure-Python ITU-T G.711 u-law decoder fallback when audioop is unavailable."""
+    out = array.array("h")
+    for b in ulaw:
+        u = (~b) & 0xFF
+        sign = u & 0x80
+        exponent = (u >> 4) & 0x07
+        mantissa = u & 0x0F
+        val = ((mantissa << 3) + 0x84) << exponent
+        val -= 0x84
+        out.append(-val if sign else val)
+    return out.tobytes()
+
+
+def encode_ulaw(pcm16: bytes) -> bytes:
+    """Encode signed 16-bit little-endian PCM bytes into 8-bit ITU-T G.711 u-law."""
+    n = len(pcm16) - (len(pcm16) % 2)
+    if n <= 0:
+        return b""
+    aligned = pcm16[:n]
+    if audioop is not None:
+        return audioop.lin2ulaw(aligned, 2)
+    return _encode_ulaw_py(aligned)
+
+
+def decode_ulaw(ulaw: bytes) -> bytes:
+    """Decode 8-bit ITU-T G.711 u-law bytes into signed 16-bit little-endian PCM."""
+    if not ulaw:
+        return b""
+    if audioop is not None:
+        return audioop.ulaw2lin(ulaw, 2)
+    return _decode_ulaw_py(ulaw)
 
 
 def mix_pcm16(primary: bytes, secondary: bytes) -> bytes:
@@ -86,21 +142,23 @@ async def stream_wasapi_loopback_pcm(
     target_rate: int = 48000,
     target_channels: int = 2,
     mic_enabled_fn: Callable[[], bool] | None = None,
+    chunk_ms: int = 10,
 ) -> AsyncIterator[bytes]:
     try:
         import pyaudiowpatch as pyaudio
     except Exception:
         return
 
+    chunk_sec = max(0.005, min(0.05, float(chunk_ms) / 1000.0))
     loop = asyncio.get_running_loop()
-    queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=12)
+    queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=8)
     pa = None
     sys_stream = None
     mic_stream = None
     rate_state: dict[str, Any] = {"sys": None, "mic": None}
     mic_buf = bytearray()
     mic_lock = threading.Lock()
-    max_mic_buf = target_rate * target_channels * 2 // 4  # 250ms cap
+    max_mic_buf = max(256, target_rate * target_channels * 2 // 10)  # 100ms cap for low-latency mixing
 
     def enqueue_chunk(chunk: bytes) -> None:
         if queue.full():
@@ -119,7 +177,7 @@ async def stream_wasapi_loopback_pcm(
             mic_info = pa.get_default_input_device_info()
             m_rate = max(8000, int(mic_info["defaultSampleRate"]))
             m_ch = max(1, min(2, int(mic_info["maxInputChannels"])))
-            m_buf = max(256, int(m_rate * 0.04))
+            m_buf = max(128, int(m_rate * chunk_sec))
 
             def mic_cb(in_data, _fc, _ti, _st):
                 if in_data and (mic_enabled_fn is not None and mic_enabled_fn()):
@@ -177,7 +235,7 @@ async def stream_wasapi_loopback_pcm(
         )
         src_rate = max(8000, int(loopback["defaultSampleRate"]))
         src_channels = max(1, min(2, int(loopback["maxInputChannels"])))
-        frames_per_buf = max(256, int(src_rate * 0.04))
+        frames_per_buf = max(128, int(src_rate * chunk_sec))
 
         def sys_cb(in_data, _frame_count, _time_info, _status):
             if in_data:

@@ -10,6 +10,7 @@ from fastapi import Body, FastAPI, HTTPException, Query, Request, Response, WebS
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from server.approval import DeviceApprovalManager, PinRateLimiter, derive_fallback_device_id
+from server.audio_stream import encode_ulaw
 from server.config import (
     ServerConfig,
     get_device_permissions,
@@ -512,6 +513,7 @@ def create_app(
         token: str = Query(""),
         device_id: str = Query(""),
         device_secret: str = Query(""),
+        codec: str = Query("s16le"),
     ):
         effective = token or ws.cookies.get(COOKIE_NAME, "")
         eff_dev = device_secret or ws.cookies.get(DEVICE_COOKIE_NAME, "")
@@ -526,12 +528,14 @@ def create_app(
         if not audio_stream_factory:
             await ws.close(code=1011)
             return
+        selected_codec = "ulaw" if str(codec).lower() == "ulaw" else "s16le"
         hub.register_stream(resolved_id, ws)
         await ws.send_json({
             "type": "audio:meta",
             "sampleRate": 48000,
             "channels": 2,
-            "format": "s16le",
+            "format": selected_codec,
+            "chunkMs": 10,
             "micEnabled": cfg.mic_stream_enabled,
         })
         stream = audio_stream_factory()
@@ -540,7 +544,9 @@ def create_app(
                 if not get_device_permissions(cfg, resolved_id, eff_dev).get("audio", True):
                     await ws.close(code=4403)
                     break
-                await ws.send_bytes(chunk)
+                payload = encode_ulaw(chunk) if selected_codec == "ulaw" else chunk
+                if payload:
+                    await ws.send_bytes(payload)
         except WebSocketDisconnect:
             pass
         finally:
