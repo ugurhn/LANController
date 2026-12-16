@@ -1,8 +1,14 @@
+import numpy as np
 from fastapi.testclient import TestClient
 from PIL import Image
 from server.app import create_app
 from server.config import ServerConfig
-from server.screen_stream import capture_monitor_frame, encode_screen_frame, map_normalized_to_monitor
+from server.screen_stream import (
+    capture_monitor_frame,
+    encode_bgra_frame,
+    encode_screen_frame,
+    map_normalized_to_monitor,
+)
 
 
 def test_map_normalized_to_monitor_handles_offset_and_bounds():
@@ -26,10 +32,94 @@ def test_capture_monitor_frame_returns_none_gracefully_on_grab_error(monkeypatch
 
     import server.screen_stream as ss
 
+    monkeypatch.setattr(ss, "_grab_dxgi_frame", lambda _idx: ("error", None))
     monkeypatch.setattr(ss.mss, "mss", lambda: BrokenMss())
     if hasattr(ss._THREAD_LOCAL, "sct"):
         delattr(ss._THREAD_LOCAL, "sct")
     assert capture_monitor_frame(0, 1920, 80) is None
+
+
+def test_encode_bgra_frame_uses_simd_or_fallback_and_resizes():
+    arr = np.zeros((1080, 1920, 4), dtype=np.uint8)
+    arr[:, :, 2] = 200  # red channel in BGRA
+    full_jpeg = encode_bgra_frame(arr, max_width=1920, quality=80)
+    assert full_jpeg.startswith(b"\xff\xd8\xff")
+    small_jpeg = encode_bgra_frame(arr, max_width=640, quality=75)
+    assert small_jpeg.startswith(b"\xff\xd8\xff")
+    assert len(small_jpeg) < len(full_jpeg)
+
+
+def test_capture_falls_back_to_mss_when_dxgi_errors_and_skips_unchanged(monkeypatch):
+    import server.screen_stream as ss
+
+    raw_bytes = bytes([10, 20, 30, 255] * (64 * 36))
+
+    class FakeShot:
+        size = (64, 36)
+        bgra = raw_bytes
+
+    class OkMss:
+        monitors = [
+            {"left": 0, "top": 0, "width": 64, "height": 36},
+            {"left": 0, "top": 0, "width": 64, "height": 36},
+        ]
+
+        def grab(self, _mon):
+            return FakeShot()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ss, "_grab_dxgi_frame", lambda _idx: ("error", None))
+    monkeypatch.setattr(ss.mss, "mss", lambda: OkMss())
+    if hasattr(ss._THREAD_LOCAL, "sct"):
+        delattr(ss._THREAD_LOCAL, "sct")
+
+    state: dict = {}
+    first = capture_monitor_frame(0, 0, 80, skip_if_unchanged=True, prev_state=state)
+    assert first is not None
+    assert first["unchanged"] is False
+    assert first["jpeg"].startswith(b"\xff\xd8\xff")
+
+    second = capture_monitor_frame(0, 0, 80, skip_if_unchanged=True, prev_state=state)
+    assert second is not None
+    assert second["unchanged"] is True
+    assert "jpeg" not in second
+
+
+def test_capture_dxgi_none_returns_unchanged_when_skipped_else_resolves_frame(monkeypatch):
+    import server.screen_stream as ss
+
+    arr = np.full((36, 64, 4), 120, dtype=np.uint8)
+    dxgi_responses = [("ok", arr), ("unchanged", None), ("unchanged", None)]
+
+    class OkMss:
+        monitors = [
+            {"left": 0, "top": 0, "width": 64, "height": 36},
+            {"left": 0, "top": 0, "width": 64, "height": 36},
+        ]
+
+        def grab(self, _mon):
+            return type("S", (), {"size": (64, 36), "bgra": arr.tobytes()})()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(ss, "_grab_dxgi_frame", lambda _idx: dxgi_responses.pop(0))
+    monkeypatch.setattr(ss.mss, "mss", lambda: OkMss())
+    if hasattr(ss._THREAD_LOCAL, "sct"):
+        delattr(ss._THREAD_LOCAL, "sct")
+
+    state: dict = {}
+    f1 = capture_monitor_frame(0, 0, 80, skip_if_unchanged=True, prev_state=state)
+    assert f1 is not None and f1["unchanged"] is False and f1["jpeg"].startswith(b"\xff\xd8\xff")
+
+    f2 = capture_monitor_frame(0, 0, 80, skip_if_unchanged=True, prev_state=state)
+    assert f2 is not None and f2["unchanged"] is True and "jpeg" not in f2
+
+    # When skip_if_unchanged=False (e.g. config changed or keyframe forced), still yields JPEG even on DXGI None
+    f3 = capture_monitor_frame(0, 0, 80, skip_if_unchanged=False, prev_state=state)
+    assert f3 is not None and f3["unchanged"] is False and f3["jpeg"].startswith(b"\xff\xd8\xff")
 
 
 def test_encode_screen_frame_resizes_and_outputs_jpeg():

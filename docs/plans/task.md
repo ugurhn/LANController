@@ -2,8 +2,8 @@
 | --- | --- | --- |
 | Design doc (`docs/plans/2026-12-16-audio-bridge-screen-perf-design.md`) | done | Approved Option A |
 | Task 1: Backend 10 ms Audio + µ-law (`audio_stream.py`, `app.py`) | done | Verified 5/5 pytest pass + G.711 byte parity |
-| Task 2: Backend DXGI + simplejpeg + idle skip (`screen_stream.py`) | in_progress | Installing deps + writing TDD tests |
-| Task 3: Backend pause-aware `/ws/screen` (`app.py`) | not_started | |
+| Task 2: Backend DXGI + simplejpeg + idle skip (`screen_stream.py`) | done | Verified 7/7 pytest pass + 108.9 FPS @ 1080p |
+| Task 3: Backend pause-aware `/ws/screen` (`app.py`) | in_progress | Implementing with TDD |
 | Task 4: Frontend persistent `useAudioBridge` + header UI (`App.tsx`) | not_started | |
 | Task 5: Frontend `<canvas>` screen + auto-pause (`ScreenView.tsx`) | not_started | |
 | Task 6: Installer check + full verification (`install.ps1`) | not_started | |
