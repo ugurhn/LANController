@@ -1,9 +1,8 @@
 | Task | Status | Notes |
 | --- | --- | --- |
-| Design doc (`docs/plans/2026-12-16-audio-bridge-screen-perf-design.md`) | done | Approved Option A |
-| Task 1: Backend 10 ms Audio + µ-law (`audio_stream.py`, `app.py`) | done | Verified 5/5 pytest pass + G.711 byte parity |
-| Task 2: Backend DXGI + simplejpeg + idle skip (`screen_stream.py`) | done | Verified 7/7 pytest pass + 108.9 FPS @ 1080p |
-| Task 3: Backend pause-aware `/ws/screen` (`app.py`) | done | Verified 43/43 backend pytest pass |
-| Task 4: Frontend persistent `useAudioBridge` + header UI (`App.tsx`) | done | Verified 17/17 vitest + tsc clean |
-| Task 5: Frontend `<canvas>` screen + auto-pause (`ScreenView.tsx`) | done | Verified 18/18 vitest + vite build clean |
-| Task 6: Installer check + full verification (`install.ps1`) | done | Verified 43/43 pytest + PS AST + BOM checks |
+| Task 1: Workspace scaffold & `crates/core` | done | 4/4 tests passed |
+| Task 2: `crates/win` native Windows integration | done | 2/2 tests passed |
+| Task 3: `crates/media` DXGI screen & WASAPI audio | done | 4/4 tests passed |
+| Task 4: `v2/desktop` startup dashboard UI | done | `tsc` clean, Vite build 50 KB gzip |
+| Task 5: `v2/src-tauri` desktop shell & tray | done | Zero-warning build, 14 IPC commands & tray wired |
+| Task 6: Verification, release build & push | done | 10/10 Rust tests, release exe 16.31 MB smoke-tested; push pending GitHub auth |

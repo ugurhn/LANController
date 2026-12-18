@@ -11,6 +11,10 @@ node_modules/
 web/dist/
 extension/dist/
 server/static/
+v2/desktop/dist/
+
+# Rust / Tauri builds
+v2/target/
 
 # Local runtime config & secrets
 .lancontroller.json
