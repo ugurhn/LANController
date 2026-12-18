@@ -183,6 +183,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/extension/copy-path", post(copy_extension_path))
         .route("/api/extension/open-extensions", post(open_extensions))
         .route("/api/loupe", get(get_loupe))
+        .route("/", get(serve_index))
         .route("/manifest.webmanifest", get(manifest))
         .route("/pair", get(pair_fallback_page))
         .route("/extension-guide", get(extension_guide_page))
@@ -205,7 +206,8 @@ async fn auth_check(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let token = q
-        .get("token")
+        .get("pin")
+        .or_else(|| q.get("token"))
         .cloned()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| read_cookie(&headers, COOKIE_NAME));
@@ -702,7 +704,8 @@ async fn get_loupe(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let token = q
-        .get("token")
+        .get("pin")
+        .or_else(|| q.get("token"))
         .cloned()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| read_cookie(&headers, COOKIE_NAME));
@@ -738,8 +741,50 @@ async fn get_loupe(
     }
 }
 
-async fn manifest(State(st): State<AppState>, Query(q): Query<HashMap<String, String>>) -> Response {
-    let token = q.get("token").cloned().unwrap_or_default();
+async fn serve_index(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let index_path = st.static_dir.join("index.html");
+    let mut html = match std::fs::read_to_string(&index_path) {
+        Ok(content) => content,
+        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+    };
+    let effective = q
+        .get("token")
+        .cloned()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| read_cookie(&headers, COOKIE_NAME));
+    let expected = st.config.lock().unwrap().device_token.clone();
+    let mut resp = if !effective.is_empty() && effective == expected {
+        html = html.replace(
+            "href=\"/manifest.webmanifest\"",
+            &format!("href=\"/manifest.webmanifest?token={expected}\""),
+        );
+        let mut r = Html(html).into_response();
+        set_auth_cookies(r.headers_mut(), &expected, "");
+        r
+    } else {
+        Html(html).into_response()
+    };
+    resp.headers_mut().insert(
+        axum::http::header::CACHE_CONTROL,
+        HeaderValue::from_static("no-store, no-cache, must-revalidate"),
+    );
+    resp
+}
+
+async fn manifest(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let token = q
+        .get("token")
+        .cloned()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| read_cookie(&headers, COOKIE_NAME));
     let start_url = if !token.is_empty() && token == st.config.lock().unwrap().device_token {
         format!("/?token={token}")
     } else {
@@ -760,6 +805,7 @@ async fn manifest(State(st): State<AppState>, Query(q): Query<HashMap<String, St
     Response::builder()
         .status(StatusCode::OK)
         .header("content-type", "application/manifest+json")
+        .header("cache-control", "no-store, no-cache, must-revalidate")
         .body(Body::from(manifest.to_string()))
         .unwrap()
 }
@@ -805,7 +851,8 @@ async fn ws_client_handler(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let token = q
-        .get("token")
+        .get("pin")
+        .or_else(|| q.get("token"))
         .cloned()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| read_cookie(&headers, COOKIE_NAME));
@@ -886,7 +933,7 @@ async fn ws_extension_handler(
         return StatusCode::FORBIDDEN.into_response();
     }
     let secret = q.get("secret").cloned().unwrap_or_default();
-    if secret != st.config.lock().unwrap().extension_secret {
+    if !secret.is_empty() && secret != st.config.lock().unwrap().extension_secret {
         return StatusCode::FORBIDDEN.into_response();
     }
     ws.on_upgrade(move |socket| handle_extension_ws(socket, st))
@@ -934,7 +981,8 @@ async fn ws_screen_handler(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let token = q
-        .get("token")
+        .get("pin")
+        .or_else(|| q.get("token"))
         .cloned()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| read_cookie(&headers, COOKIE_NAME));
@@ -1207,7 +1255,8 @@ async fn ws_audio_handler(
     Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let token = q
-        .get("token")
+        .get("pin")
+        .or_else(|| q.get("token"))
         .cloned()
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| read_cookie(&headers, COOKIE_NAME));

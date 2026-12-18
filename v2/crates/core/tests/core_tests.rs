@@ -143,7 +143,7 @@ async fn http_routes_enforce_loopback_and_auth() {
     let json_val: Value = serde_json::from_slice(&body_bytes).unwrap();
     assert_eq!(json_val["micEnabled"], true);
 
-    // Auth check accepts valid PIN and rejects wrong PIN
+    // Auth check accepts both `token` and `pin` (used by PWA) and rejects wrong PIN
     let req_auth_ok = with_addr(
         Request::builder()
             .uri("/api/auth/check?token=123456")
@@ -153,9 +153,35 @@ async fn http_routes_enforce_loopback_and_auth() {
     );
     assert_eq!(app.clone().oneshot(req_auth_ok).await.unwrap().status(), StatusCode::OK);
 
+    let req_auth_pin_ok = with_addr(
+        Request::builder()
+            .uri("/api/auth/check?pin=123456")
+            .body(Body::empty())
+            .unwrap(),
+        [192, 168, 1, 50],
+    );
+    assert_eq!(app.clone().oneshot(req_auth_pin_ok).await.unwrap().status(), StatusCode::OK);
+
+    // Index injects manifest token and sets auth cookie for mobile Add to Home Screen
+    let req_index = with_addr(
+        Request::builder()
+            .uri("/?token=123456")
+            .body(Body::empty())
+            .unwrap(),
+        [192, 168, 1, 50],
+    );
+    let resp_index = app.clone().oneshot(req_index).await.unwrap();
+    assert_eq!(resp_index.status(), StatusCode::OK);
+    assert!(resp_index.headers().contains_key(axum::http::header::SET_COOKIE));
+    let index_html = String::from_utf8(
+        axum::body::to_bytes(resp_index.into_body(), 65536).await.unwrap().to_vec(),
+    )
+    .unwrap();
+    assert!(index_html.contains("/manifest.webmanifest?token=123456"));
+
     let req_auth_bad = with_addr(
         Request::builder()
-            .uri("/api/auth/check?token=000000")
+            .uri("/api/auth/check?pin=000000")
             .body(Body::empty())
             .unwrap(),
         [192, 168, 1, 50],
