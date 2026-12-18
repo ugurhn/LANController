@@ -126,6 +126,21 @@ pub fn resample_stereo_pcm16(
         return out;
     }
 
+    // Fast anti-aliased 2:1 box decimation (e.g., 96 kHz -> 48 kHz headsets)
+    if src_rate == dst_rate * 2 {
+        let out_frames = src_frames / 2;
+        let mut out = Vec::with_capacity(out_frames * 4);
+        for i in 0..out_frames {
+            let (l0, r0) = samples[i * 2];
+            let (l1, r1) = samples[i * 2 + 1];
+            let l = ((l0 + l1) * 0.5).clamp(-32768.0, 32767.0) as i16;
+            let r = ((r0 + r1) * 0.5).clamp(-32768.0, 32767.0) as i16;
+            out.extend_from_slice(&l.to_le_bytes());
+            out.extend_from_slice(&r.to_le_bytes());
+        }
+        return out;
+    }
+
     let ratio = src_rate as f64 / dst_rate.max(8000) as f64;
     let out_frames = ((src_frames as f64 / ratio).round() as usize).max(1);
     let mut out = Vec::with_capacity(out_frames * 4);

@@ -56,6 +56,17 @@ mod tests {
         let src: Vec<u8> = [0x10u8, 0x00, 0x20, 0x00].repeat(960); // 960 stereo frames @ 96kHz
         let out = resample_stereo_pcm16(&src, 96000, 2, 48000);
         assert_eq!(out.len(), 480 * 4);
+        // Verify 2:1 box averaging prevents harsh aliasing
+        let pair = [
+            1000i16.to_le_bytes(),
+            (-1000i16).to_le_bytes(),
+            3000i16.to_le_bytes(),
+            (-3000i16).to_le_bytes(),
+        ]
+        .concat();
+        let avg = resample_stereo_pcm16(&pair, 96000, 2, 48000);
+        assert_eq!(i16::from_le_bytes([avg[0], avg[1]]), 2000);
+        assert_eq!(i16::from_le_bytes([avg[2], avg[3]]), -2000);
     }
 
     #[test]

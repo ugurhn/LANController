@@ -1257,7 +1257,7 @@ async fn handle_audio_ws(
     let Some(factory) = st.audio_factory.clone() else {
         return;
     };
-    let (mut sender, _receiver) = socket.split();
+    let (mut sender, mut receiver) = socket.split();
     let mut kill_rx = st.hub.register_stream(&resolved_id);
     let meta = json!({
         "type": "audio:meta",
@@ -1275,6 +1275,16 @@ async fn handle_audio_ws(
     let mut rx = factory();
     loop {
         tokio::select! {
+            inbound = receiver.next() => {
+                match inbound {
+                    Some(Ok(Message::Close(_))) | None => {
+                        let _ = sender.send(Message::Close(None)).await;
+                        break;
+                    }
+                    Some(Err(_)) => break,
+                    Some(Ok(_)) => {}
+                }
+            }
             chunk_opt = rx.recv() => {
                 let Some(chunk) = chunk_opt else { break; };
                 let permitted = st
