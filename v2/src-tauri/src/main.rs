@@ -7,11 +7,15 @@ use lancontroller_core::config::{default_config_path, ServerConfig};
 use lancontroller_core::hub::ConnectionHub;
 use lancontroller_core::pairing::{build_pairing_url, generate_qr_png_bytes, get_lan_ip};
 use lancontroller_core::scheduler::SleepTimerScheduler;
-use lancontroller_core::server::{build_router, AppState};
+use lancontroller_core::server::{
+    build_router, AppState, VideoControl, VideoEvent, VideoStreamConfig,
+};
 use lancontroller_core::tunnel::CloudflareTunnelManager;
 use lancontroller_media::audio_capture::{encode_ulaw, AudioCaptureHub};
 use lancontroller_media::diagnostics::TelemetryStore;
-use lancontroller_media::screen::{capture_cursor_loupe, ScreenCapturer};
+use lancontroller_media::fmp4::{annexb_to_avcc, Fmp4Muxer};
+use lancontroller_media::h264::{bgra_to_nv12, even_dim, MfH264Encoder};
+use lancontroller_media::screen::{capture_cursor_loupe, RawGrabResult, ScreenCapturer};
 use lancontroller_win::{audio, autostart, input, smtc};
 use serde_json::{json, Value};
 use std::fs::OpenOptions;
@@ -808,6 +812,278 @@ fn setup_tray(app: &AppHandle, rt: DesktopRuntime) -> tauri::Result<()> {
     Ok(())
 }
 
+fn run_h264_video_session(
+    telemetry: TelemetryStore,
+    mut cfg: VideoStreamConfig,
+    mut ctl_rx: tokio::sync::mpsc::Receiver<VideoControl>,
+    ev_tx: tokio::sync::mpsc::Sender<VideoEvent>,
+) {
+    let capturer = ScreenCapturer::new(telemetry.clone());
+    let mut encoder: Option<MfH264Encoder> = None;
+    let mut muxer: Option<Fmp4Muxer> = None;
+    let mut nv12_buf: Vec<u8> = Vec::new();
+    let mut paused = false;
+    let mut init_sent = false;
+    let mut last_cursor = Value::Null;
+    let mut last_monitor = Value::Null;
+    let mut last_meta_sent = std::time::Instant::now() - Duration::from_secs(1);
+    let mut last_frame_ts = std::time::Instant::now();
+    let is_fmp4 = cfg.format != "annexb";
+
+    loop {
+        while let Ok(ctl) = ctl_rx.try_recv() {
+            match ctl {
+                VideoControl::Stop => return,
+                VideoControl::Pause => paused = true,
+                VideoControl::Resume => {
+                    paused = false;
+                    if let Some(ref mut enc) = encoder {
+                        enc.request_keyframe();
+                    }
+                }
+                VideoControl::ForceKeyframe => {
+                    if let Some(ref mut enc) = encoder {
+                        enc.request_keyframe();
+                    }
+                }
+                VideoControl::Config {
+                    monitor,
+                    max_width,
+                    fps,
+                    bitrate_kbps,
+                } => {
+                    let prev = (cfg.monitor, cfg.max_width, cfg.fps, cfg.bitrate_kbps);
+                    if let Some(m) = monitor {
+                        cfg.monitor = m;
+                    }
+                    if let Some(w) = max_width {
+                        cfg.max_width = w;
+                    }
+                    if let Some(f) = fps {
+                        cfg.fps = f.clamp(5, 120);
+                    }
+                    if let Some(b) = bitrate_kbps {
+                        cfg.bitrate_kbps = b.clamp(1000, 25000);
+                    }
+                    if (cfg.monitor, cfg.max_width, cfg.fps, cfg.bitrate_kbps) != prev {
+                        encoder = None;
+                        muxer = None;
+                        init_sent = false;
+                    }
+                }
+            }
+        }
+
+        if ev_tx.is_closed() {
+            return;
+        }
+        if paused {
+            thread::sleep(Duration::from_millis(80));
+            continue;
+        }
+
+        let t_start = std::time::Instant::now();
+        let force_first = encoder.is_none() || !init_sent;
+        let grab_opt = capturer.grab_raw_bgra(cfg.monitor, !force_first);
+        let Some(grab) = grab_opt else {
+            thread::sleep(Duration::from_millis(50));
+            continue;
+        };
+
+        let (bgra, src_w, src_h, backend, meta) = match grab {
+            RawGrabResult::Unchanged { meta, .. } => {
+                if (meta.cursor != last_cursor || meta.monitor != last_monitor)
+                    && last_meta_sent.elapsed() >= Duration::from_millis(33)
+                {
+                    last_cursor = meta.cursor.clone();
+                    last_monitor = meta.monitor.clone();
+                    last_meta_sent = std::time::Instant::now();
+                    let _ = ev_tx.try_send(VideoEvent::Meta {
+                        monitors: meta.monitors,
+                        monitor: meta.monitor,
+                        cursor: meta.cursor,
+                    });
+                }
+                let sleep_ms = (1000 / cfg.fps.max(1)).clamp(4, 33) as u64;
+                thread::sleep(Duration::from_millis(sleep_ms));
+                continue;
+            }
+            RawGrabResult::Frame {
+                bgra,
+                width,
+                height,
+                backend,
+                meta,
+            } => (bgra, width, height, backend, meta),
+        };
+
+        let dst_w = even_dim(if cfg.max_width > 0 && src_w > cfg.max_width as u32 {
+            cfg.max_width as u32
+        } else {
+            src_w
+        });
+        let dst_h = even_dim(((src_h as f64 * (dst_w as f64 / src_w as f64)).round() as u32).max(2));
+
+        let need_reinit = encoder
+            .as_ref()
+            .map(|e| e.width != dst_w || e.height != dst_h)
+            .unwrap_or(true);
+        if need_reinit {
+            match MfH264Encoder::new(dst_w, dst_h, cfg.fps, cfg.bitrate_kbps) {
+                Ok(enc) => {
+                    encoder = Some(enc);
+                    muxer = None;
+                    init_sent = false;
+                }
+                Err(e) => {
+                    let _ = ev_tx.blocking_send(VideoEvent::Error(e));
+                    return;
+                }
+            }
+        }
+
+        let t_enc = std::time::Instant::now();
+        bgra_to_nv12(
+            &bgra,
+            src_w as usize,
+            src_h as usize,
+            dst_w as usize,
+            dst_h as usize,
+            &mut nv12_buf,
+        );
+        let enc = encoder.as_mut().unwrap();
+        let outputs = match enc.encode_nv12(&nv12_buf) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = ev_tx.blocking_send(VideoEvent::Error(e));
+                return;
+            }
+        };
+        let enc_ms = t_enc.elapsed().as_secs_f32() * 1000.0;
+
+        if (meta.cursor != last_cursor || meta.monitor != last_monitor)
+            && last_meta_sent.elapsed() >= Duration::from_millis(33)
+        {
+            last_cursor = meta.cursor.clone();
+            last_monitor = meta.monitor.clone();
+            last_meta_sent = std::time::Instant::now();
+            let _ = ev_tx.try_send(VideoEvent::Meta {
+                monitors: meta.monitors.clone(),
+                monitor: meta.monitor.clone(),
+                cursor: meta.cursor.clone(),
+            });
+        }
+
+        for frame in outputs {
+            if is_fmp4 {
+                let parsed = annexb_to_avcc(&frame.annexb);
+                if parsed.avcc_sample.is_empty() {
+                    continue;
+                }
+                if muxer.is_none() {
+                    let (Some(sps), Some(pps)) = (frame.sps.clone(), frame.pps.clone()) else {
+                        continue;
+                    };
+                    let m = Fmp4Muxer::new(dst_w, dst_h, 90_000, sps, pps);
+                    let init_seg = m.build_init_segment();
+                    if ev_tx
+                        .blocking_send(VideoEvent::Init {
+                            codec: m.codec_string(),
+                            mime: m.mime_type(),
+                            format: "fmp4".to_string(),
+                            encoder: enc.encoder_name.to_string(),
+                            width: dst_w,
+                            height: dst_h,
+                            init_segment: Some(init_seg),
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                    muxer = Some(m);
+                    init_sent = true;
+                    last_frame_ts = std::time::Instant::now();
+                }
+                let dt = last_frame_ts.elapsed();
+                last_frame_ts = std::time::Instant::now();
+                let ticks = if dt.as_millis() < 2 {
+                    90_000 / cfg.fps.max(1)
+                } else {
+                    (dt.as_secs_f64() * 90_000.0).round() as u32
+                }
+                .clamp(300, 90_000);
+                let seg = muxer
+                    .as_mut()
+                    .unwrap()
+                    .build_media_segment(&parsed.avcc_sample, frame.is_keyframe, ticks);
+                telemetry.record_screen_frame_with_encoder(
+                    backend,
+                    enc.encoder_name,
+                    seg.len(),
+                    enc_ms,
+                    dst_w,
+                    dst_h,
+                );
+                if ev_tx
+                    .blocking_send(VideoEvent::Frame {
+                        is_keyframe: frame.is_keyframe,
+                        data: seg,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            } else {
+                if !init_sent {
+                    let codec = frame
+                        .sps
+                        .as_deref()
+                        .map(lancontroller_media::fmp4::avc1_codec_string)
+                        .unwrap_or_else(|| "avc1.42e01f".to_string());
+                    if ev_tx
+                        .blocking_send(VideoEvent::Init {
+                            mime: format!("video/mp4; codecs=\"{codec}\""),
+                            codec,
+                            format: "annexb".to_string(),
+                            encoder: enc.encoder_name.to_string(),
+                            width: dst_w,
+                            height: dst_h,
+                            init_segment: None,
+                        })
+                        .is_err()
+                    {
+                        return;
+                    }
+                    init_sent = true;
+                }
+                telemetry.record_screen_frame_with_encoder(
+                    backend,
+                    enc.encoder_name,
+                    frame.annexb.len(),
+                    enc_ms,
+                    dst_w,
+                    dst_h,
+                );
+                if ev_tx
+                    .blocking_send(VideoEvent::Frame {
+                        is_keyframe: frame.is_keyframe,
+                        data: frame.annexb,
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+
+        let target_frame = Duration::from_secs_f64(1.0 / (cfg.fps.max(5) as f64));
+        let elapsed = t_start.elapsed();
+        if elapsed < target_frame {
+            thread::sleep(target_frame - elapsed);
+        }
+    }
+}
+
 fn main() {
     let config_path = default_config_path();
     let config_dir = config_path
@@ -875,6 +1151,7 @@ fn main() {
     let capturer_fn = capturer.clone();
     let audio_hub_fn = audio_hub.clone();
     let telemetry_fn = telemetry.clone();
+    let telemetry_video = telemetry.clone();
     let hub_diag = hub.clone();
 
     let app_state = AppState {
@@ -888,6 +1165,9 @@ fn main() {
         extension_dist_dir: extension_dist_dir.clone(),
         screen_provider: Some(Arc::new(move |monitor, max_width, quality, skip, cfg_gen| {
             capturer_fn.capture(monitor, max_width, quality, skip, cfg_gen)
+        })),
+        video_session: Some(Arc::new(move |cfg, ctl_rx, ev_tx| {
+            run_h264_video_session(telemetry_video.clone(), cfg, ctl_rx, ev_tx);
         })),
         audio_factory: Some(Arc::new(move || audio_hub_fn.subscribe())),
         ulaw_encoder: Some(Arc::new(encode_ulaw)),

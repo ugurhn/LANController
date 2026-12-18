@@ -347,6 +347,26 @@ struct CaptureCache {
     has_frame: bool,
 }
 
+pub struct RawFrameMeta {
+    pub monitors: serde_json::Value,
+    pub monitor: serde_json::Value,
+    pub cursor: serde_json::Value,
+}
+
+pub enum RawGrabResult {
+    Frame {
+        bgra: Vec<u8>,
+        width: u32,
+        height: u32,
+        backend: &'static str,
+        meta: RawFrameMeta,
+    },
+    Unchanged {
+        backend: &'static str,
+        meta: RawFrameMeta,
+    },
+}
+
 pub struct ScreenCapturer {
     telemetry: TelemetryStore,
     inner: Mutex<HashMap<usize, CaptureCache>>,
@@ -358,6 +378,121 @@ impl ScreenCapturer {
             telemetry,
             inner: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn grab_raw_bgra(&self, monitor_idx: usize, skip_if_unchanged: bool) -> Option<RawGrabResult> {
+        let monitors = enumerate_monitors();
+        if monitors.is_empty() {
+            return None;
+        }
+        let safe_idx = monitor_idx.min(monitors.len() - 1);
+        let cur = monitors[safe_idx];
+        let (cx, cy) = get_cursor_xy();
+        let inside = cx >= cur.left
+            && cx < cur.left + cur.width
+            && cy >= cur.top
+            && cy < cur.top + cur.height;
+        let norm_x = ((cx - cur.left) as f64 / (cur.width as f64)).clamp(0.0, 1.0);
+        let norm_y = ((cy - cur.top) as f64 / (cur.height as f64)).clamp(0.0, 1.0);
+        let meta = RawFrameMeta {
+            monitors: json!(monitors
+                .iter()
+                .map(|m| json!({
+                    "index": m.index,
+                    "left": m.left,
+                    "top": m.top,
+                    "width": m.width,
+                    "height": m.height,
+                }))
+                .collect::<Vec<_>>()),
+            monitor: json!({
+                "index": cur.index,
+                "left": cur.left,
+                "top": cur.top,
+                "width": cur.width,
+                "height": cur.height,
+            }),
+            cursor: json!({
+                "x": (norm_x * 10000.0).round() / 10000.0,
+                "y": (norm_y * 10000.0).round() / 10000.0,
+                "inside": inside,
+            }),
+        };
+
+        let mut map = self.inner.lock().unwrap();
+        let cache = map.entry(safe_idx).or_insert_with(|| CaptureCache {
+            dxgi: None,
+            dxgi_mon: safe_idx,
+            dxgi_cooldown_until: None,
+            last_hash: 0,
+            last_cfg_gen: 0,
+            has_frame: false,
+        });
+
+        let eff_skip = skip_if_unchanged && cache.has_frame;
+        let cooldown_active = cache
+            .dxgi_cooldown_until
+            .map(|t| Instant::now() < t)
+            .unwrap_or(false);
+
+        let mut backend: &'static str = "GDI";
+        let frame_data: Option<(Vec<u8>, u32, u32)> = if !cooldown_active {
+            if cache.dxgi.is_none() || cache.dxgi_mon != safe_idx {
+                cache.dxgi = DxgiSession::create(safe_idx);
+                cache.dxgi_mon = safe_idx;
+            }
+            if let Some(session) = cache.dxgi.as_mut() {
+                match session.grab() {
+                    DxgiGrabResult::Frame(buf, w, h) => {
+                        backend = "DXGI";
+                        Some((buf, w, h))
+                    }
+                    DxgiGrabResult::Unchanged if eff_skip => {
+                        self.telemetry.record_screen_skipped("DXGI");
+                        return Some(RawGrabResult::Unchanged {
+                            backend: "DXGI",
+                            meta,
+                        });
+                    }
+                    DxgiGrabResult::Unchanged => None,
+                    DxgiGrabResult::Unavailable => {
+                        cache.dxgi = None;
+                        cache.dxgi_cooldown_until = Some(Instant::now() + Duration::from_secs(3));
+                        None
+                    }
+                }
+            } else {
+                cache.dxgi_cooldown_until = Some(Instant::now() + Duration::from_secs(3));
+                None
+            }
+        } else {
+            None
+        };
+
+        let (bgra, w, h) = match frame_data {
+            Some(d) => d,
+            None => {
+                backend = "GDI";
+                let buf = capture_gdi_rect(cur.left, cur.top, cur.width, cur.height)?;
+                (buf, cur.width as u32, cur.height as u32)
+            }
+        };
+
+        let hash = fast_hash_bgra(&bgra);
+        if eff_skip && hash == cache.last_hash {
+            self.telemetry.record_screen_skipped(backend);
+            return Some(RawGrabResult::Unchanged { backend, meta });
+        }
+        cache.last_hash = hash;
+        cache.has_frame = true;
+
+        Some(RawGrabResult::Frame {
+            bgra,
+            width: w,
+            height: h,
+            backend,
+            meta,
+        })
     }
 
     pub fn capture(

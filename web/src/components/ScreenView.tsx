@@ -36,11 +36,13 @@ interface CursorMeta {
 }
 
 type MouseMode = "touch" | "pad" | "off";
+type StreamCodec = "auto" | "h264" | "mjpeg";
+type ActiveTransport = "mjpeg" | "webcodecs" | "mse";
 
 const PRESETS = [
-  { key: "low", maxWidth: 854, quality: 55, fps: 30 },
-  { key: "med", maxWidth: 1280, quality: 72, fps: 45 },
-  { key: "high", maxWidth: 1920, quality: 82, fps: 60 },
+  { key: "low", maxWidth: 854, quality: 55, fps: 30, bitrateKbps: 2500 },
+  { key: "med", maxWidth: 1280, quality: 72, fps: 60, bitrateKbps: 6000 },
+  { key: "high", maxWidth: 1920, quality: 82, fps: 60, bitrateKbps: 10000 },
 ] as const;
 
 const SCREEN_PREFS_KEY = "lc_screen_prefs";
@@ -49,6 +51,8 @@ interface StreamPrefs {
   maxWidth: number;
   quality: number;
   fps: number;
+  codec: StreamCodec;
+  bitrateKbps: number;
 }
 
 function loadStreamPrefs(): StreamPrefs {
@@ -57,17 +61,42 @@ function loadStreamPrefs(): StreamPrefs {
     if (raw) {
       const p = JSON.parse(raw) as Partial<StreamPrefs>;
       if (typeof p.quality === "number" && typeof p.fps === "number" && typeof p.maxWidth === "number") {
+        const codec: StreamCodec = p.codec === "h264" || p.codec === "mjpeg" ? p.codec : "auto";
+        const bitrateKbps =
+          typeof p.bitrateKbps === "number"
+            ? Math.max(1500, Math.min(20000, p.bitrateKbps))
+            : 6000;
         return {
           maxWidth: p.maxWidth <= 0 ? 0 : Math.max(320, Math.min(3840, p.maxWidth)),
           quality: Math.max(25, Math.min(95, p.quality)),
-          fps: Math.max(5, Math.min(60, p.fps)),
+          fps: Math.max(5, Math.min(120, p.fps)),
+          codec,
+          bitrateKbps,
         };
       }
     }
   } catch {
     // ignore storage errors
   }
-  return { maxWidth: 1920, quality: 82, fps: 60 };
+  return { maxWidth: 1280, quality: 72, fps: 60, codec: "auto", bitrateKbps: 6000 };
+}
+
+function pickVideoTransport(codec: StreamCodec, failedH264: boolean): ActiveTransport {
+  if (codec === "mjpeg" || failedH264 || typeof window === "undefined") {
+    return "mjpeg";
+  }
+  const win = window as unknown as {
+    VideoDecoder?: unknown;
+    ManagedMediaSource?: unknown;
+    MediaSource?: unknown;
+  };
+  if (window.isSecureContext && typeof win.VideoDecoder === "function") {
+    return "webcodecs";
+  }
+  if (typeof win.ManagedMediaSource === "function" || typeof win.MediaSource === "function") {
+    return "mse";
+  }
+  return "mjpeg";
 }
 
 export function ScreenView({
@@ -108,6 +137,9 @@ export function ScreenView({
   const [monitorIdx, setMonitorIdx] = useState(0);
   const [streamPrefs, setStreamPrefs] = useState<StreamPrefs>(() => loadStreamPrefs());
   const streamPrefsRef = useRef<StreamPrefs>(streamPrefs);
+  const [h264Failed, setH264Failed] = useState(false);
+  const [activeEncoder, setActiveEncoder] = useState("MJPEG");
+  const activeTransport: ActiveTransport = pickVideoTransport(streamPrefs.codec, h264Failed);
   const [showQualityPanel, setShowQualityPanel] = useState(false);
   const [liveFps, setLiveFps] = useState(0);
   const frameCountRef = useRef(0);
@@ -124,6 +156,7 @@ export function ScreenView({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const screenWsRef = useRef<WebSocket | null>(null);
   const drawSeqRef = useRef(0);
   const imgAspectRef = useRef(16 / 9);
@@ -134,6 +167,9 @@ export function ScreenView({
   const [imgAspect, setImgAspect] = useState<number>(16 / 9);
 
   const updateStreamPrefs = (patch: Partial<StreamPrefs>) => {
+    if (patch.codec && patch.codec !== "mjpeg") {
+      setH264Failed(false);
+    }
     setStreamPrefs((prev) => {
       const next = { ...prev, ...patch };
       streamPrefsRef.current = next;
@@ -144,7 +180,15 @@ export function ScreenView({
       }
       const ws = screenWsRef.current;
       if (ws && ws.readyState === WebSocket.OPEN && !pausedRef.current) {
-        ws.send(JSON.stringify({ type: "config", maxWidth: next.maxWidth, quality: next.quality, fps: next.fps }));
+        ws.send(
+          JSON.stringify({
+            type: "config",
+            maxWidth: next.maxWidth,
+            quality: next.quality,
+            fps: next.fps,
+            bitrateKbps: next.bitrateKbps,
+          }),
+        );
       }
       return next;
     });
@@ -215,7 +259,15 @@ export function ScreenView({
       setLiveFps(0);
       ws.send(JSON.stringify({ type: "pause" }));
     } else {
-      ws.send(JSON.stringify({ type: "resume", maxWidth: cur.maxWidth, quality: cur.quality, fps: cur.fps }));
+      ws.send(
+        JSON.stringify({
+          type: "resume",
+          maxWidth: cur.maxWidth,
+          quality: cur.quality,
+          fps: cur.fps,
+          bitrateKbps: cur.bitrateKbps,
+        }),
+      );
     }
   }, [isPaused]);
 
@@ -243,24 +295,162 @@ export function ScreenView({
     [],
   );
 
-  // Screen WebSocket -> direct Canvas rendering via createImageBitmap
+  // Screen WebSocket: WebCodecs H.264 (HTTPS) -> MSE/ManagedMediaSource fMP4 (LAN HTTP) -> MJPEG fallback
   useEffect(() => {
     if (!token) return;
     const init = streamPrefsRef.current;
     const proto = window.location.protocol === "https:" ? "wss" : "ws";
+    const mode = pickVideoTransport(streamPrefs.codec, h264Failed);
+    let disposed = false;
+
+    const triggerFallback = () => {
+      if (!disposed && mode !== "mjpeg") {
+        setH264Failed(true);
+      }
+    };
+
+    if (mode === "mjpeg") {
+      setActiveEncoder("MJPEG");
+      const qs = new URLSearchParams({
+        token,
+        monitor: String(monitorIdx),
+        max_width: String(init.maxWidth),
+        quality: String(init.quality),
+        fps: String(Math.min(60, init.fps)),
+      });
+      if (deviceId) qs.set("device_id", deviceId);
+      if (deviceSecret) qs.set("device_secret", deviceSecret);
+      const url = `${proto}://${window.location.host}/ws/screen?${qs.toString()}`;
+      const ws = new WebSocket(url);
+      ws.binaryType = "blob";
+      screenWsRef.current = ws;
+
+      ws.onopen = () => {
+        if (pausedRef.current) {
+          ws.send(JSON.stringify({ type: "pause" }));
+        }
+      };
+
+      ws.onmessage = (ev) => {
+        if (typeof ev.data === "string") {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === "screen:meta") {
+            setMonitors(msg.monitors || []);
+            if (msg.monitor) currentMonRef.current = msg.monitor;
+            if (msg.cursor) setCursor(msg.cursor);
+          }
+          return;
+        }
+
+        if (ws.readyState === WebSocket.OPEN && !pausedRef.current) {
+          const cur = streamPrefsRef.current;
+          ws.send(
+            JSON.stringify({
+              type: "next",
+              maxWidth: cur.maxWidth,
+              quality: cur.quality,
+              fps: Math.min(60, cur.fps),
+            }),
+          );
+        }
+
+        frameCountRef.current += 1;
+        const seq = ++drawSeqRef.current;
+        const blob = ev.data as Blob;
+
+        if (typeof createImageBitmap === "function") {
+          void createImageBitmap(blob)
+            .then((bitmap) => {
+              if (seq !== drawSeqRef.current) {
+                bitmap.close();
+                return;
+              }
+              drawFrameToCanvas(bitmap.width, bitmap.height, (ctx) => ctx.drawImage(bitmap, 0, 0));
+              bitmap.close();
+            })
+            .catch(() => undefined);
+        } else if (typeof URL.createObjectURL === "function") {
+          const objUrl = URL.createObjectURL(blob);
+          const img = new Image();
+          img.onload = () => {
+            if (seq === drawSeqRef.current) {
+              drawFrameToCanvas(img.naturalWidth, img.naturalHeight, (ctx) => ctx.drawImage(img, 0, 0));
+            }
+            URL.revokeObjectURL(objUrl);
+          };
+          img.onerror = () => URL.revokeObjectURL(objUrl);
+          img.src = objUrl;
+        }
+      };
+
+      return () => {
+        disposed = true;
+        drawSeqRef.current += 1;
+        if (screenWsRef.current === ws) screenWsRef.current = null;
+        ws.close();
+      };
+    }
+
     const qs = new URLSearchParams({
       token,
       monitor: String(monitorIdx),
       max_width: String(init.maxWidth),
-      quality: String(init.quality),
       fps: String(init.fps),
+      bitrate_kbps: String(init.bitrateKbps),
+      format: mode === "webcodecs" ? "annexb" : "fmp4",
     });
     if (deviceId) qs.set("device_id", deviceId);
     if (deviceSecret) qs.set("device_secret", deviceSecret);
-    const url = `${proto}://${window.location.host}/ws/screen?${qs.toString()}`;
-    const ws = new WebSocket(url);
-    ws.binaryType = "blob";
+    const ws = new WebSocket(`${proto}://${window.location.host}/ws/video?${qs.toString()}`);
+    ws.binaryType = "arraybuffer";
     screenWsRef.current = ws;
+
+    let gotInit = false;
+    let decoder: {
+      configure: (cfg: Record<string, unknown>) => void;
+      decode: (chunk: unknown) => void;
+      close: () => void;
+      state?: string;
+    } | null = null;
+    let mediaSource: MediaSource | null = null;
+    let sourceBuffer: SourceBuffer | null = null;
+    let msObjectUrl: string | null = null;
+    let pendingBuffers: Uint8Array[] = [];
+    let lastTrimAt = 0;
+
+    const flushMse = () => {
+      if (!sourceBuffer || sourceBuffer.updating || pendingBuffers.length === 0) return;
+      const chunk = pendingBuffers.shift()!;
+      try {
+        sourceBuffer.appendBuffer(chunk as BufferSource);
+      } catch {
+        pendingBuffers = [];
+        triggerFallback();
+      }
+    };
+
+    const syncMseLatency = () => {
+      const video = videoRef.current;
+      if (!video || !sourceBuffer || sourceBuffer.buffered.length === 0) return;
+      const end = sourceBuffer.buffered.end(sourceBuffer.buffered.length - 1);
+      const start = sourceBuffer.buffered.start(0);
+      if (end - video.currentTime > 0.25) {
+        try {
+          video.currentTime = Math.max(start, end - 0.04);
+        } catch {
+          // ignore seek error during init
+        }
+      }
+      const now = performance.now();
+      if (!sourceBuffer.updating && now - lastTrimAt > 3000 && video.currentTime - start > 3.0) {
+        lastTrimAt = now;
+        try {
+          sourceBuffer.remove(start, video.currentTime - 1.5);
+        } catch {
+          // ignore trim errors
+        }
+      }
+    };
 
     ws.onopen = () => {
       if (pausedRef.current) {
@@ -268,59 +458,184 @@ export function ScreenView({
       }
     };
 
+    ws.onerror = () => {
+      if (!gotInit) triggerFallback();
+    };
+
+    ws.onclose = () => {
+      if (!gotInit && !disposed) triggerFallback();
+    };
+
     ws.onmessage = (ev) => {
       if (typeof ev.data === "string") {
-        const msg = JSON.parse(ev.data);
+        const msg = JSON.parse(ev.data) as Record<string, unknown>;
         if (msg.type === "screen:meta") {
-          setMonitors(msg.monitors || []);
-          if (msg.monitor) currentMonRef.current = msg.monitor;
-          if (msg.cursor) setCursor(msg.cursor);
+          setMonitors((msg.monitors as MonitorMeta[]) || []);
+          if (msg.monitor) currentMonRef.current = msg.monitor as MonitorMeta;
+          if (msg.cursor) setCursor(msg.cursor as CursorMeta);
+          return;
+        }
+        if (msg.type === "video:error") {
+          triggerFallback();
+          return;
+        }
+        if (msg.type === "video:init") {
+          gotInit = true;
+          const encName = String(msg.encoder || "H.264");
+          const codecStr = String(msg.codec || "avc1.42e01f");
+          const mime = String(msg.mime || `video/mp4; codecs="${codecStr}"`);
+          const vw = Number(msg.width || 1280);
+          const vh = Number(msg.height || 720);
+          setActiveEncoder(mode === "webcodecs" ? `${encName} · WC` : `${encName} · MSE`);
+          const nextAspect = vw / Math.max(1, vh);
+          imgAspectRef.current = nextAspect;
+          setImgAspect(nextAspect);
+
+          if (mode === "webcodecs") {
+            const winAny = window as unknown as {
+              VideoDecoder?: new (opts: {
+                output: (frame: { displayWidth: number; displayHeight: number; close: () => void }) => void;
+                error: () => void;
+              }) => NonNullable<typeof decoder>;
+            };
+            if (!winAny.VideoDecoder) {
+              triggerFallback();
+              return;
+            }
+            if (decoder) {
+              try {
+                decoder.close();
+              } catch {
+                // ignore
+              }
+            }
+            decoder = new winAny.VideoDecoder({
+              output: (frame) => {
+                frameCountRef.current += 1;
+                drawFrameToCanvas(frame.displayWidth, frame.displayHeight, (ctx) => {
+                  ctx.drawImage(frame as unknown as CanvasImageSource, 0, 0);
+                });
+                frame.close();
+              },
+              error: () => triggerFallback(),
+            });
+            decoder.configure({
+              codec: codecStr,
+              optimizeForLatency: true,
+              hardwareAcceleration: "prefer-hardware",
+            });
+          } else {
+            const winAny = window as unknown as {
+              ManagedMediaSource?: typeof MediaSource;
+              MediaSource?: typeof MediaSource;
+            };
+            const MseCtor = winAny.ManagedMediaSource ?? winAny.MediaSource;
+            if (!MseCtor || (typeof MseCtor.isTypeSupported === "function" && !MseCtor.isTypeSupported(mime))) {
+              triggerFallback();
+              return;
+            }
+            const video = videoRef.current;
+            if (!video) return;
+            if (msObjectUrl) URL.revokeObjectURL(msObjectUrl);
+            pendingBuffers = [];
+            sourceBuffer = null;
+            const ms = new MseCtor();
+            mediaSource = ms;
+            if (winAny.ManagedMediaSource && MseCtor === winAny.ManagedMediaSource) {
+              video.disableRemotePlayback = true;
+            }
+            ms.addEventListener("sourceopen", () => {
+              if (disposed || mediaSource !== ms) return;
+              try {
+                const sb = ms.addSourceBuffer(mime);
+                sb.mode = "segments";
+                sb.addEventListener("updateend", () => {
+                  syncMseLatency();
+                  flushMse();
+                });
+                sourceBuffer = sb;
+                flushMse();
+              } catch {
+                triggerFallback();
+              }
+            });
+            msObjectUrl = URL.createObjectURL(ms);
+            video.src = msObjectUrl;
+            void video.play().catch(() => undefined);
+          }
+          if (!hasFrameRef.current) {
+            hasFrameRef.current = true;
+            setHasFrame(true);
+          }
         }
         return;
       }
 
-      if (ws.readyState === WebSocket.OPEN && !pausedRef.current) {
-        const cur = streamPrefsRef.current;
-        ws.send(JSON.stringify({ type: "next", maxWidth: cur.maxWidth, quality: cur.quality, fps: cur.fps }));
-      }
+      const buf = new Uint8Array(ev.data as ArrayBuffer);
+      if (buf.byteLength === 0) return;
 
-      frameCountRef.current += 1;
-      const seq = ++drawSeqRef.current;
-      const blob = ev.data as Blob;
-
-      if (typeof createImageBitmap === "function") {
-        void createImageBitmap(blob)
-          .then((bitmap) => {
-            if (seq !== drawSeqRef.current) {
-              bitmap.close();
-              return;
-            }
-            drawFrameToCanvas(bitmap.width, bitmap.height, (ctx) => ctx.drawImage(bitmap, 0, 0));
-            bitmap.close();
-          })
-          .catch(() => undefined);
-      } else if (typeof URL.createObjectURL === "function") {
-        const objUrl = URL.createObjectURL(blob);
-        const img = new Image();
-        img.onload = () => {
-          if (seq === drawSeqRef.current) {
-            drawFrameToCanvas(img.naturalWidth, img.naturalHeight, (ctx) => ctx.drawImage(img, 0, 0));
+      if (mode === "webcodecs") {
+        if (!decoder || decoder.state === "closed") return;
+        const isKey = buf[0] === 1;
+        const data = buf.subarray(1);
+        const ChunkCtor = (window as unknown as {
+          EncodedVideoChunk?: new (opts: {
+            type: "key" | "delta";
+            timestamp: number;
+            data: Uint8Array;
+          }) => unknown;
+        }).EncodedVideoChunk;
+        if (!ChunkCtor) {
+          triggerFallback();
+          return;
+        }
+        try {
+          decoder.decode(
+            new ChunkCtor({
+              type: isKey ? "key" : "delta",
+              timestamp: Math.round(performance.now() * 1000),
+              data,
+            }),
+          );
+        } catch {
+          triggerFallback();
+        }
+      } else {
+        frameCountRef.current += 1;
+        if (pendingBuffers.length > 24) {
+          // Drop stale queued fragments and request fresh IDR keyframe
+          pendingBuffers = [];
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "keyframe" }));
           }
-          URL.revokeObjectURL(objUrl);
-        };
-        img.onerror = () => URL.revokeObjectURL(objUrl);
-        img.src = objUrl;
+        }
+        pendingBuffers.push(buf);
+        flushMse();
       }
     };
 
     return () => {
+      disposed = true;
       drawSeqRef.current += 1;
-      if (screenWsRef.current === ws) {
-        screenWsRef.current = null;
-      }
+      if (screenWsRef.current === ws) screenWsRef.current = null;
       ws.close();
+      if (decoder) {
+        try {
+          decoder.close();
+        } catch {
+          // ignore
+        }
+      }
+      if (msObjectUrl) {
+        URL.revokeObjectURL(msObjectUrl);
+      }
+      const video = videoRef.current;
+      if (video && mode === "mse") {
+        video.removeAttribute("src");
+        video.load();
+      }
     };
-  }, [token, deviceId, deviceSecret, monitorIdx, drawFrameToCanvas]);
+  }, [token, deviceId, deviceSecret, monitorIdx, streamPrefs.codec, h264Failed, drawFrameToCanvas]);
 
   const toggleAudio = () => {
     resetHudAutoHide();
@@ -578,7 +893,12 @@ export function ScreenView({
             type="button"
             onClick={() => {
               resetHudAutoHide();
-              updateStreamPrefs({ maxWidth: p.maxWidth, quality: p.quality, fps: p.fps });
+              updateStreamPrefs({
+                maxWidth: p.maxWidth,
+                quality: p.quality,
+                fps: p.fps,
+                bitrateKbps: p.bitrateKbps,
+              });
             }}
             className={`min-h-[38px] px-2.5 rounded-xl text-xs whitespace-nowrap ${
               active ? "bg-[#E11D48] text-white font-medium" : "bg-[#181818] text-slate-300"
@@ -626,27 +946,66 @@ export function ScreenView({
         </div>
       </div>
 
-      <label className="flex flex-col gap-1.5">
-        <div className="flex items-center justify-between text-xs">
-          <span className="text-slate-300">{t.jpegQualityLabel}</span>
-          <span className="text-[#E11D48] font-semibold tabular-mono">{streamPrefs.quality}%</span>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-slate-300">Codec ({activeEncoder})</span>
+        <div className="flex items-center gap-1.5">
+          {(["auto", "h264", "mjpeg"] as const).map((c) => (
+            <button
+              key={c}
+              type="button"
+              onClick={() => updateStreamPrefs({ codec: c })}
+              className={`min-h-[34px] px-2.5 rounded-lg text-xs uppercase whitespace-nowrap ${
+                streamPrefs.codec === c ? "bg-[#E11D48] text-white font-medium" : "bg-[#181818] text-slate-300"
+              }`}
+            >
+              {c}
+            </button>
+          ))}
         </div>
-        <input
-          type="range"
-          min={25}
-          max={95}
-          step={5}
-          aria-label={t.jpegQualityLabel}
-          value={streamPrefs.quality}
-          onChange={(e) => updateStreamPrefs({ quality: Number(e.target.value) })}
-          className="w-full accent-[#E11D48]"
-        />
-      </label>
+      </div>
+
+      {activeTransport !== "mjpeg" ? (
+        <label className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-slate-300">H.264 Bitrate</span>
+            <span className="text-[#E11D48] font-semibold tabular-mono">
+              {(streamPrefs.bitrateKbps / 1000).toFixed(1)} Mbps
+            </span>
+          </div>
+          <input
+            type="range"
+            min={1500}
+            max={20000}
+            step={500}
+            aria-label="H.264 Bitrate"
+            value={streamPrefs.bitrateKbps}
+            onChange={(e) => updateStreamPrefs({ bitrateKbps: Number(e.target.value) })}
+            className="w-full accent-[#E11D48]"
+          />
+        </label>
+      ) : (
+        <label className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between text-xs">
+            <span className="text-slate-300">{t.jpegQualityLabel}</span>
+            <span className="text-[#E11D48] font-semibold tabular-mono">{streamPrefs.quality}%</span>
+          </div>
+          <input
+            type="range"
+            min={25}
+            max={95}
+            step={5}
+            aria-label={t.jpegQualityLabel}
+            value={streamPrefs.quality}
+            onChange={(e) => updateStreamPrefs({ quality: Number(e.target.value) })}
+            className="w-full accent-[#E11D48]"
+          />
+        </label>
+      )}
 
       <div className="flex items-center justify-between gap-2">
         <span className="text-xs font-medium text-slate-300">{t.targetFpsLabel}</span>
         <div className="flex items-center gap-1.5">
-          {[15, 30, 60].map((fpsVal) => (
+          {(activeTransport === "mjpeg" ? [15, 30, 60] : [30, 60, 120]).map((fpsVal) => (
             <button
               key={fpsVal}
               type="button"
@@ -734,6 +1093,23 @@ export function ScreenView({
             zoom2x ? "touch-auto" : "touch-none"
           } select-none ${hasFrame ? "" : "opacity-0"}`}
         >
+          <video
+            ref={videoRef}
+            muted
+            playsInline
+            autoPlay
+            aria-label={t.liveScreenTitle}
+            onClick={(e) => {
+              if (!zoom2x || locked || mouseMode === "off") return;
+              const pt = mapNormAndAbs(e.clientX, e.clientY);
+              send("input:mouse_click_at", { x: pt.x, y: pt.y, button: "left" });
+              triggerRipple(pt.nx, pt.ny);
+            }}
+            style={zoom2x ? { width: "185vw", maxWidth: "none" } : undefined}
+            className={`${activeTransport === "mse" ? "block" : "hidden"} ${
+              zoom2x ? "h-auto cursor-crosshair select-none" : "w-full h-full select-none"
+            }`}
+          />
           <canvas
             ref={canvasRef}
             aria-label={t.liveScreenTitle}
@@ -744,7 +1120,9 @@ export function ScreenView({
               triggerRipple(pt.nx, pt.ny);
             }}
             style={zoom2x ? { width: "185vw", maxWidth: "none" } : undefined}
-            className={zoom2x ? "h-auto cursor-crosshair select-none" : "w-full h-full block select-none"}
+            className={`${activeTransport === "mse" ? "hidden" : "block"} ${
+              zoom2x ? "h-auto cursor-crosshair select-none" : "w-full h-full select-none"
+            }`}
           />
           {mouseMode !== "off" && cursor.inside && (
             <svg

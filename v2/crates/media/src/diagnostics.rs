@@ -103,6 +103,18 @@ impl TelemetryStore {
     }
 
     pub fn record_screen_frame(&self, backend: &str, bytes_len: usize, encode_ms: f32, w: u32, h: u32) {
+        self.record_screen_frame_with_encoder(backend, "jpeg-encoder", bytes_len, encode_ms, w, h);
+    }
+
+    pub fn record_screen_frame_with_encoder(
+        &self,
+        backend: &str,
+        encoder: &str,
+        bytes_len: usize,
+        encode_ms: f32,
+        w: u32,
+        h: u32,
+    ) {
         let (fps_opt, kbps_opt) = {
             let mut c = self.counters.write().unwrap();
             c.frames += 1;
@@ -121,6 +133,7 @@ impl TelemetryStore {
         };
         let mut st = self.inner.write().unwrap();
         st.screen.capture_backend = backend.to_string();
+        st.screen.encoder = encoder.to_string();
         st.screen.encode_ms = (encode_ms * 10.0).round() / 10.0;
         st.screen.frame_kb = (bytes_len as f32 / 102.4).round() / 10.0;
         st.screen.last_width = w;

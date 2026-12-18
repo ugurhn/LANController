@@ -35,8 +35,56 @@ pub struct ScreenFrame {
     pub unchanged: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct VideoStreamConfig {
+    pub monitor: usize,
+    pub max_width: i32,
+    pub fps: u32,
+    pub bitrate_kbps: u32,
+    pub format: String, // "fmp4" | "annexb"
+}
+
+#[derive(Debug, Clone)]
+pub enum VideoControl {
+    Config {
+        monitor: Option<usize>,
+        max_width: Option<i32>,
+        fps: Option<u32>,
+        bitrate_kbps: Option<u32>,
+    },
+    Pause,
+    Resume,
+    ForceKeyframe,
+    Stop,
+}
+
+#[derive(Debug, Clone)]
+pub enum VideoEvent {
+    Init {
+        codec: String,
+        mime: String,
+        format: String,
+        encoder: String,
+        width: u32,
+        height: u32,
+        init_segment: Option<Vec<u8>>,
+    },
+    Meta {
+        monitors: Value,
+        monitor: Value,
+        cursor: Value,
+    },
+    Frame {
+        is_keyframe: bool,
+        data: Vec<u8>,
+    },
+    Error(String),
+}
+
 pub type ScreenProviderFn =
     Arc<dyn Fn(usize, i32, i32, bool, u64) -> Option<ScreenFrame> + Send + Sync>;
+pub type VideoSessionFn =
+    Arc<dyn Fn(VideoStreamConfig, mpsc::Receiver<VideoControl>, mpsc::Sender<VideoEvent>) + Send + Sync>;
 pub type AudioStreamFn = Arc<dyn Fn() -> mpsc::Receiver<Vec<u8>> + Send + Sync>;
 pub type UlawsEncoderFn = Arc<dyn Fn(&[u8]) -> Vec<u8> + Send + Sync>;
 pub type LoupeProviderFn = Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>;
@@ -55,6 +103,7 @@ pub struct AppState {
     pub static_dir: PathBuf,
     pub extension_dist_dir: PathBuf,
     pub screen_provider: Option<ScreenProviderFn>,
+    pub video_session: Option<VideoSessionFn>,
     pub audio_factory: Option<AudioStreamFn>,
     pub ulaw_encoder: Option<UlawsEncoderFn>,
     pub loupe_provider: Option<LoupeProviderFn>,
@@ -189,6 +238,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/extension-guide", get(extension_guide_page))
         .route("/ws/client", get(ws_client_handler))
         .route("/ws/screen", get(ws_screen_handler))
+        .route("/ws/video", get(ws_video_handler))
         .route("/ws/audio", get(ws_audio_handler))
         .route("/ws/extension", get(ws_extension_handler))
         .fallback_service(serve_dir)
@@ -1245,6 +1295,214 @@ async fn handle_screen_ws(
     }
 
     reader.abort();
+    st.hub.unregister_stream(&resolved_id);
+}
+
+async fn ws_video_handler(
+    ws: WebSocketUpgrade,
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let token = q
+        .get("pin")
+        .or_else(|| q.get("token"))
+        .cloned()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| read_cookie(&headers, COOKIE_NAME));
+    let device_id = q.get("device_id").cloned().unwrap_or_default();
+    let device_secret = q
+        .get("device_secret")
+        .cloned()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| read_cookie(&headers, DEVICE_COOKIE_NAME));
+
+    let (ok, screen_ok, resolved_id) = {
+        let cfg = st.config.lock().unwrap();
+        let auth = is_authorized(&cfg, &token, &device_id, &device_secret);
+        let perm = cfg.get_device_permissions(&device_id, &device_secret).screen;
+        let rid = cfg
+            .resolve_approved_device_id(&device_id, &device_secret)
+            .unwrap_or_else(|| device_id.clone());
+        (auth, perm, rid)
+    };
+    if !ok || !screen_ok {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+
+    let format = if q
+        .get("format")
+        .map(|s| s.eq_ignore_ascii_case("annexb"))
+        .unwrap_or(false)
+    {
+        "annexb".to_string()
+    } else {
+        "fmp4".to_string()
+    };
+
+    let cfg = VideoStreamConfig {
+        monitor: q.get("monitor").and_then(|s| s.parse().ok()).unwrap_or(0),
+        max_width: q
+            .get("max_width")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1280),
+        fps: q
+            .get("fps")
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(60)
+            .clamp(5, 120),
+        bitrate_kbps: q
+            .get("bitrate_kbps")
+            .and_then(|s| s.parse::<u32>().ok())
+            .unwrap_or(6000)
+            .clamp(1000, 25000),
+        format,
+    };
+
+    ws.on_upgrade(move |socket| handle_video_ws(socket, st, resolved_id, device_secret, cfg))
+}
+
+async fn handle_video_ws(
+    socket: WebSocket,
+    st: AppState,
+    resolved_id: String,
+    device_secret: String,
+    cfg: VideoStreamConfig,
+) {
+    let Some(session_fn) = st.video_session.clone() else {
+        return;
+    };
+    let (mut sender, mut receiver) = socket.split();
+    let mut kill_rx: watch::Receiver<bool> = st.hub.register_stream(&resolved_id);
+    struct ViewerGuard(ConnectionHub);
+    impl Drop for ViewerGuard {
+        fn drop(&mut self) {
+            self.0.dec_screen_viewers();
+        }
+    }
+    st.hub.inc_screen_viewers();
+    let _viewer_guard = ViewerGuard(st.hub.clone());
+
+    let (ctl_tx, ctl_rx) = mpsc::channel::<VideoControl>(16);
+    let (ev_tx, mut ev_rx) = mpsc::channel::<VideoEvent>(6);
+    let is_annexb = cfg.format == "annexb";
+
+    std::thread::spawn(move || {
+        session_fn(cfg, ctl_rx, ev_tx);
+    });
+
+    loop {
+        tokio::select! {
+            inbound = receiver.next() => {
+                match inbound {
+                    Some(Ok(Message::Text(text))) => {
+                        if let Ok(val) = serde_json::from_str::<Value>(&text) {
+                            let msg_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+                            match msg_type {
+                                "pause" => { let _ = ctl_tx.try_send(VideoControl::Pause); }
+                                "resume" => { let _ = ctl_tx.try_send(VideoControl::Resume); }
+                                "keyframe" => { let _ = ctl_tx.try_send(VideoControl::ForceKeyframe); }
+                                "config" => {
+                                    let _ = ctl_tx.try_send(VideoControl::Config {
+                                        monitor: val.get("monitor").and_then(Value::as_u64).map(|v| v as usize),
+                                        max_width: val.get("maxWidth").and_then(Value::as_i64).map(|v| {
+                                            if v <= 0 { 0 } else { (v as i32).clamp(320, 3840) }
+                                        }),
+                                        fps: val.get("fps").and_then(Value::as_u64).map(|v| (v as u32).clamp(5, 120)),
+                                        bitrate_kbps: val.get("bitrateKbps").and_then(Value::as_u64).map(|v| (v as u32).clamp(1000, 25000)),
+                                    });
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    Some(Ok(Message::Close(_))) | None => {
+                        let _ = ctl_tx.try_send(VideoControl::Stop);
+                        let _ = sender.send(Message::Close(None)).await;
+                        break;
+                    }
+                    Some(Err(_)) => {
+                        let _ = ctl_tx.try_send(VideoControl::Stop);
+                        break;
+                    }
+                    Some(Ok(_)) => {}
+                }
+            }
+            ev_opt = ev_rx.recv() => {
+                let Some(ev) = ev_opt else { break; };
+                let permitted = st
+                    .config
+                    .lock()
+                    .unwrap()
+                    .get_device_permissions(&resolved_id, &device_secret)
+                    .screen;
+                if !permitted {
+                    let _ = ctl_tx.try_send(VideoControl::Stop);
+                    let _ = sender.send(Message::Close(None)).await;
+                    break;
+                }
+                match ev {
+                    VideoEvent::Init { codec, mime, format, encoder, width, height, init_segment } => {
+                        let msg = json!({
+                            "type": "video:init",
+                            "codec": codec,
+                            "mime": mime,
+                            "format": format,
+                            "encoder": encoder,
+                            "width": width,
+                            "height": height,
+                        });
+                        if sender.send(Message::Text(msg.to_string().into())).await.is_err() {
+                            break;
+                        }
+                        if let Some(seg) = init_segment {
+                            if sender.send(Message::Binary(seg.into())).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                    VideoEvent::Meta { monitors, monitor, cursor } => {
+                        let msg = json!({
+                            "type": "screen:meta",
+                            "monitors": monitors,
+                            "monitor": monitor,
+                            "cursor": cursor,
+                        });
+                        if sender.send(Message::Text(msg.to_string().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    VideoEvent::Frame { is_keyframe, data } => {
+                        let payload = if is_annexb {
+                            let mut buf = Vec::with_capacity(1 + data.len());
+                            buf.push(if is_keyframe { 1 } else { 0 });
+                            buf.extend_from_slice(&data);
+                            buf
+                        } else {
+                            data
+                        };
+                        if sender.send(Message::Binary(payload.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    VideoEvent::Error(err) => {
+                        let msg = json!({ "type": "video:error", "message": err });
+                        let _ = sender.send(Message::Text(msg.to_string().into())).await;
+                        break;
+                    }
+                }
+            }
+            Ok(_) = kill_rx.changed() => {
+                if *kill_rx.borrow() {
+                    let _ = ctl_tx.try_send(VideoControl::Stop);
+                    let _ = sender.send(Message::Close(None)).await;
+                    break;
+                }
+            }
+        }
+    }
+
+    let _ = ctl_tx.try_send(VideoControl::Stop);
     st.hub.unregister_stream(&resolved_id);
 }
 

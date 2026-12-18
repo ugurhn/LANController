@@ -31,6 +31,7 @@ fn test_state(tmp_dir: &std::path::Path) -> AppState {
         static_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../server/static"),
         extension_dist_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../extension/dist"),
         screen_provider: None,
+        video_session: None,
         audio_factory: None,
         ulaw_encoder: None,
         loupe_provider: None,
