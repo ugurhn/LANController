@@ -1,11 +1,28 @@
+import { de } from "./de";
 import { en, type TranslationDict, type TranslationKey } from "./en";
+import { es } from "./es";
+import { fr } from "./fr";
+import { ja } from "./ja";
+import { pt } from "./pt";
+import { ru } from "./ru";
 import { tr } from "./tr";
 
-export const translations = { en, tr } as const;
+export const translations = { en, tr, de, es, fr, ru, pt, ja } as const;
 export type Locale = keyof typeof translations;
 export const SUPPORTED_LOCALES = Object.keys(translations) as Locale[];
 export const DEFAULT_LOCALE: Locale = "en";
 export const LANG_STORAGE_KEY = "lc_lang";
+
+export const LOCALE_LABELS: Record<Locale, string> = {
+  en: "English",
+  tr: "Türkçe",
+  de: "Deutsch",
+  es: "Español",
+  fr: "Français",
+  ru: "Русский",
+  pt: "Português",
+  ja: "日本語",
+};
 
 export type { TranslationDict, TranslationKey };
 

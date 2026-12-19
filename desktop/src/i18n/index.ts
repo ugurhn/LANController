@@ -1,11 +1,28 @@
+import { de } from "./de";
 import { en, type DesktopMessages, type DesktopMessageKey } from "./en";
+import { es } from "./es";
+import { fr } from "./fr";
+import { ja } from "./ja";
+import { pt } from "./pt";
+import { ru } from "./ru";
 import { tr } from "./tr";
 
-export const desktopTranslations = { en, tr } as const;
+export const desktopTranslations = { en, tr, de, es, fr, ru, pt, ja } as const;
 export type Locale = keyof typeof desktopTranslations;
 export const SUPPORTED_LOCALES = Object.keys(desktopTranslations) as Locale[];
 export const DEFAULT_LOCALE: Locale = "en";
 export const DESKTOP_LANG_STORAGE_KEY = "lc_desktop_lang";
+
+export const LOCALE_LABELS: Record<Locale, string> = {
+  en: "English",
+  tr: "Türkçe",
+  de: "Deutsch",
+  es: "Español",
+  fr: "Français",
+  ru: "Русский",
+  pt: "Português",
+  ja: "日本語",
+};
 
 export type { DesktopMessages, DesktopMessageKey };
 

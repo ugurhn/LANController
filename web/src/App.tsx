@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Browsers, Cursor, FilmSlate, GearSix, Headphones, Monitor, ShieldCheck, SlidersHorizontal, X } from "@phosphor-icons/react";
-import { getActiveLocale, getDict, getNextLocale, LANG_STORAGE_KEY, type Locale } from "./i18n";
+import { getActiveLocale, getDict, getNextLocale, LANG_STORAGE_KEY, LOCALE_LABELS, SUPPORTED_LOCALES, type Locale } from "./i18n";
 import { useAudioBridge } from "./hooks/useAudioBridge";
 import { getDeviceName, getOrCreateDeviceId, useControllerSocket } from "./hooks/useControllerSocket";
 import { VideoRemote } from "./components/VideoRemote";
@@ -55,10 +55,13 @@ export function App() {
 
   const t = getDict(locale);
 
-  const toggleLocale = () => {
-    const next = getNextLocale(locale);
+  const selectLocale = (next: Locale) => {
     localStorage.setItem(LANG_STORAGE_KEY, next);
     setLocale(next);
+  };
+
+  const toggleLocale = () => {
+    selectLocale(getNextLocale(locale));
   };
 
   const changeSensitivity = (val: number) => {
@@ -135,13 +138,18 @@ export function App() {
               </span>
               <h1 className="text-lg font-bold tracking-tight text-slate-50">{t.authTitle}</h1>
             </div>
-            <button
-              type="button"
-              onClick={toggleLocale}
-              className="min-h-[36px] min-w-[44px] px-3 rounded-lg lc-surface text-xs font-semibold text-slate-200 active:bg-[#222226]"
+            <select
+              aria-label={t.languageLabel}
+              value={locale}
+              onChange={(e) => selectLocale(e.target.value as Locale)}
+              className="min-h-[38px] px-2.5 rounded-lg lc-surface text-xs font-semibold text-slate-200 cursor-pointer"
             >
-              {locale.toUpperCase()}
-            </button>
+              {SUPPORTED_LOCALES.map((code) => (
+                <option key={code} value={code} className="bg-[#161618] text-slate-100">
+                  {LOCALE_LABELS[code]}
+                </option>
+              ))}
+            </select>
           </div>
           <p className={`text-sm leading-relaxed ${hasError ? "text-rose-400" : "text-slate-400"}`}>{statusMsg}</p>
           <input
@@ -375,6 +383,7 @@ export function App() {
         onToggleShowDesktop={toggleShowDesktop}
         locale={locale}
         onToggleLocale={toggleLocale}
+        onSelectLocale={selectLocale}
       />
     </div>
   );

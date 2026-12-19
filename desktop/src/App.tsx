@@ -3,6 +3,7 @@ import {
   DESKTOP_LANG_STORAGE_KEY,
   getActiveDesktopLocale,
   getDesktopDict,
+  LOCALE_LABELS,
   SUPPORTED_LOCALES,
   type Locale,
 } from "./i18n";
@@ -552,11 +553,12 @@ export function App() {
                   <button
                     key={code}
                     type="button"
+                    title={LOCALE_LABELS[code]}
                     aria-pressed={lang === code}
                     className={`btn ${lang === code ? "primary" : ""}`}
                     onClick={() => selectLang(code)}
                   >
-                    {code.toUpperCase()}
+                    {LOCALE_LABELS[code]}
                   </button>
                 ))}
               </div>

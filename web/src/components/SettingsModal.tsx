@@ -1,6 +1,6 @@
 import type { CSSProperties } from "react";
 import { X } from "@phosphor-icons/react";
-import { getDict, type Locale } from "../i18n";
+import { getDict, LOCALE_LABELS, SUPPORTED_LOCALES, type Locale } from "../i18n";
 
 function SwitchRow({
   label,
@@ -46,6 +46,7 @@ export function SettingsModal({
   onToggleShowDesktop,
   locale,
   onToggleLocale,
+  onSelectLocale,
 }: {
   open: boolean;
   onClose: () => void;
@@ -57,6 +58,7 @@ export function SettingsModal({
   onToggleShowDesktop: () => void;
   locale: Locale;
   onToggleLocale: () => void;
+  onSelectLocale?: (loc: Locale) => void;
 }) {
   if (!open) return null;
   const t = getDict(locale);
@@ -111,16 +113,40 @@ export function SettingsModal({
         <SwitchRow label={t.showOperaTabs} checked={showOperaTabs} onToggle={onToggleShowOpera} />
         <SwitchRow label={t.showDesktopWindows} checked={showDesktopWindows} onToggle={onToggleShowDesktop} />
 
-        <button
-          type="button"
-          onClick={onToggleLocale}
-          className="min-h-[50px] px-4 rounded-2xl lc-surface flex items-center justify-between text-sm text-slate-100 active:bg-[#222226]"
-        >
-          <span>{t.languageLabel}</span>
-          <span className="px-2.5 py-1 rounded-lg bg-[#E11D48]/15 border border-[#E11D48]/40 text-xs font-semibold text-rose-300 tabular-mono">
-            {locale.toUpperCase()}
-          </span>
-        </button>
+        {onSelectLocale ? (
+          <div className="rounded-2xl lc-surface p-4 flex flex-col gap-2.5">
+            <span className="text-sm text-slate-100 font-medium">{t.languageLabel}</span>
+            <div className="grid grid-cols-4 gap-2">
+              {SUPPORTED_LOCALES.map((code) => (
+                <button
+                  key={code}
+                  type="button"
+                  aria-label={LOCALE_LABELS[code]}
+                  aria-pressed={locale === code}
+                  onClick={() => onSelectLocale(code)}
+                  className={`min-h-[44px] px-2 rounded-xl text-xs font-semibold border ${
+                    locale === code
+                      ? "bg-[#E11D48] border-[#E11D48] text-white"
+                      : "bg-black/45 border-white/10 text-slate-200 active:bg-[#222226]"
+                  }`}
+                >
+                  {code.toUpperCase()}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={onToggleLocale}
+            className="min-h-[50px] px-4 rounded-2xl lc-surface flex items-center justify-between text-sm text-slate-100 active:bg-[#222226]"
+          >
+            <span>{t.languageLabel}</span>
+            <span className="px-2.5 py-1 rounded-lg bg-[#E11D48]/15 border border-[#E11D48]/40 text-xs font-semibold text-rose-300 tabular-mono">
+              {locale.toUpperCase()}
+            </span>
+          </button>
+        )}
       </div>
     </div>
   );

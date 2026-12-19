@@ -5,11 +5,15 @@ describe("PWA Localization", () => {
   it("matches supported BCP-47 locales with English fallback", () => {
     expect(DEFAULT_LOCALE).toBe("en");
     expect(detectLocale("tr-TR")).toBe("tr");
-    expect(detectLocale("tr")).toBe("tr");
-    expect(detectLocale("en-US")).toBe("en");
-    expect(detectLocale("ja-JP")).toBe("en");
-    expect(detectLocale(["fr-FR", "tr-TR"])).toBe("tr");
-    expect(detectLocale(["de-DE", "ja-JP"])).toBe("en");
+    expect(detectLocale("de-DE")).toBe("de");
+    expect(detectLocale("es-MX")).toBe("es");
+    expect(detectLocale("fr-CA")).toBe("fr");
+    expect(detectLocale("ru-RU")).toBe("ru");
+    expect(detectLocale("pt-BR")).toBe("pt");
+    expect(detectLocale("ja-JP")).toBe("ja");
+    expect(detectLocale("ko-KR")).toBe("en");
+    expect(detectLocale(["pl-PL", "tr-TR"])).toBe("tr");
+    expect(detectLocale(["ar-EG", "ko-KR"])).toBe("en");
   });
 
   it("cycles through all registered locales", () => {
