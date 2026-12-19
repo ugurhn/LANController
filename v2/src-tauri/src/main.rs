@@ -858,14 +858,15 @@ fn emit_encoded_h264_frames(
                 *init_sent = true;
                 *last_frame_ts = std::time::Instant::now();
             }
+            let nominal_ticks = (90_000 / fps.max(1)).clamp(300, 9000);
             let dt = last_frame_ts.elapsed();
             *last_frame_ts = std::time::Instant::now();
-            let ticks = if dt.as_millis() < 2 {
-                90_000 / fps.max(1)
+            // Never assign a long idle gap as one frame's presentation duration (causes 1-2s MSE freezes)
+            let ticks = if dt.as_millis() < 2 || dt.as_millis() > 110 {
+                nominal_ticks
             } else {
-                (dt.as_secs_f64() * 90_000.0).round() as u32
-            }
-            .clamp(300, 90_000);
+                ((dt.as_secs_f64() * 90_000.0).round() as u32).clamp(300, 6750)
+            };
             let seg = muxer
                 .as_mut()
                 .unwrap()
@@ -1086,6 +1087,30 @@ fn run_h264_video_session(
                                 monitor: meta.monitor,
                                 cursor: meta.cursor,
                             });
+                        }
+                        // Emit lightweight P-skip keepalive (~18 FPS floor) so MSE <video> never stalls
+                        if init_sent && last_frame_ts.elapsed() >= Duration::from_millis(55) {
+                            if let Ok((frames, ka_ms)) = gpu.encode_keepalive() {
+                                if !frames.is_empty()
+                                    && !emit_encoded_h264_frames(
+                                        frames,
+                                        is_fmp4,
+                                        "DXGI",
+                                        gpu.encoder_name(),
+                                        gpu.width,
+                                        gpu.height,
+                                        cfg.fps,
+                                        ka_ms,
+                                        &mut muxer,
+                                        &mut init_sent,
+                                        &mut last_frame_ts,
+                                        &telemetry,
+                                        &ev_tx,
+                                    )
+                                {
+                                    return;
+                                }
+                            }
                         }
                         continue;
                     }

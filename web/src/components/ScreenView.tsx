@@ -434,12 +434,15 @@ export function ScreenView({
       if (!video || !sourceBuffer || sourceBuffer.buffered.length === 0) return;
       const end = sourceBuffer.buffered.end(sourceBuffer.buffered.length - 1);
       const start = sourceBuffer.buffered.start(0);
-      if (end - video.currentTime > 0.25) {
+      if (end - video.currentTime > 0.35) {
         try {
-          video.currentTime = Math.max(start, end - 0.04);
+          video.currentTime = Math.max(start, end - 0.06);
         } catch {
           // ignore seek error during init
         }
+      }
+      if (video.paused && !pausedRef.current) {
+        void video.play().catch(() => undefined);
       }
       const now = performance.now();
       if (!sourceBuffer.updating && now - lastTrimAt > 3000 && video.currentTime - start > 3.0) {

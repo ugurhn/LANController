@@ -629,6 +629,78 @@ impl GpuH264Session {
         }))
     }
 
+    unsafe fn encode_nv12_slot(&mut self, slot: usize) -> Result<Vec<EncodedH264Frame>, String> {
+        if self.pending_force_keyframe {
+            if let Some(ref api) = self.codec_api {
+                set_codec_u32(api, &CODECAPI_AVEncVideoForceKeyFrame, 1);
+            }
+            self.pending_force_keyframe = false;
+        }
+
+        let out_nv12_tex = &self.nv12_ring[slot];
+        let mf_buf = MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, out_nv12_tex, 0, false)
+            .map_err(|e| format!("MFCreateDXGISurfaceBuffer failed: {e}"))?;
+        let sample = MFCreateSample().map_err(|e| e.to_string())?;
+        sample.AddBuffer(&mf_buf).map_err(|e| e.to_string())?;
+        let dur_100ns = 10_000_000u64 / self.fps.max(1) as u64;
+        let ts_100ns = self.frame_index.saturating_mul(dur_100ns);
+        sample.SetSampleTime(ts_100ns as i64).map_err(|e| e.to_string())?;
+        sample
+            .SetSampleDuration(dur_100ns as i64)
+            .map_err(|e| e.to_string())?;
+        self.frame_index += 1;
+
+        let Some(ev_gen) = self.event_gen.clone() else {
+            return Err("GPU async MFT missing IMFMediaEventGenerator".to_string());
+        };
+        let mut outputs = Vec::new();
+        let mut fed = false;
+        if self.need_input_credits > 0 {
+            self.transform
+                .ProcessInput(0, &sample, 0)
+                .map_err(|e| format!("GPU ProcessInput failed: {e}"))?;
+            self.need_input_credits -= 1;
+            fed = true;
+        }
+        for _ in 0..32 {
+            let event = ev_gen
+                .GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0))
+                .map_err(|e| format!("GPU GetEvent failed: {e}"))?;
+            let ev_type = event.GetType().map_err(|e| e.to_string())?;
+            if ev_type == METransformNeedInput.0 as u32 {
+                if !fed {
+                    self.transform
+                        .ProcessInput(0, &sample, 0)
+                        .map_err(|e| format!("GPU ProcessInput failed: {e}"))?;
+                    fed = true;
+                } else {
+                    self.need_input_credits += 1;
+                    break;
+                }
+            } else if ev_type == METransformHaveOutput.0 as u32 {
+                if let Some(frame) = self.drain_one_output()? {
+                    outputs.push(frame);
+                }
+                if fed {
+                    break;
+                }
+            }
+        }
+        Ok(outputs)
+    }
+
+    /// Re-encodes the last GPU NV12 texture as a tiny P-skip keepalive frame so MSE `<video>`
+    /// never starves or stalls during static / low-motion scenes.
+    pub fn encode_keepalive(&mut self) -> Result<(Vec<EncodedH264Frame>, f32), String> {
+        if self.frame_index == 0 {
+            return Ok((Vec::new(), 0.0));
+        }
+        let last_slot = (self.ring_idx + 1) % 2;
+        let t0 = std::time::Instant::now();
+        let frames = unsafe { self.encode_nv12_slot(last_slot)? };
+        Ok((frames, t0.elapsed().as_secs_f32() * 1000.0))
+    }
+
     pub fn grab_and_encode(
         &mut self,
         timeout_ms: u32,
@@ -651,8 +723,12 @@ impl GpuH264Session {
                 return Ok(GpuStepResult::Reacquire);
             }
 
-            // Skip cursor-only desktop updates with zero GPU blit and zero encode
-            if info.LastPresentTime == 0 && !force_frame && self.frame_index > 0 {
+            // Skip pure cursor-only updates (no frame present and no accumulated video frames)
+            if info.LastPresentTime == 0
+                && info.AccumulatedFrames == 0
+                && !force_frame
+                && self.frame_index > 0
+            {
                 let _ = self.duplication.ReleaseFrame();
                 return Ok(GpuStepResult::Unchanged { meta });
             }
@@ -679,7 +755,6 @@ impl GpuH264Session {
             let vp = self.vp.as_ref().unwrap();
             let idx = self.ring_idx;
             self.ring_idx = (self.ring_idx + 1) % 2;
-            let out_nv12_tex = &self.nv12_ring[idx];
             let ov = &self.nv12_views[idx];
 
             // GPU-only copy + BGRA->NV12 scale/colorspace conversion (0 bytes on CPU)
@@ -706,64 +781,7 @@ impl GpuH264Session {
             let _ = std::mem::ManuallyDrop::into_inner(stream.pInputSurfaceRight);
             blt_res.map_err(|e| format!("VideoProcessorBlt failed: {e}"))?;
 
-            if self.pending_force_keyframe {
-                if let Some(ref api) = self.codec_api {
-                    set_codec_u32(api, &CODECAPI_AVEncVideoForceKeyFrame, 1);
-                }
-                self.pending_force_keyframe = false;
-            }
-
-            let mf_buf = MFCreateDXGISurfaceBuffer(
-                &ID3D11Texture2D::IID,
-                out_nv12_tex,
-                0,
-                false,
-            )
-            .map_err(|e| format!("MFCreateDXGISurfaceBuffer failed: {e}"))?;
-            let sample = MFCreateSample().map_err(|e| e.to_string())?;
-            sample.AddBuffer(&mf_buf).map_err(|e| e.to_string())?;
-            let dur_100ns = 10_000_000u64 / self.fps.max(1) as u64;
-            let ts_100ns = self.frame_index.saturating_mul(dur_100ns);
-            sample.SetSampleTime(ts_100ns as i64).map_err(|e| e.to_string())?;
-            sample.SetSampleDuration(dur_100ns as i64).map_err(|e| e.to_string())?;
-            self.frame_index += 1;
-
-            let Some(ev_gen) = self.event_gen.clone() else {
-                return Err("GPU async MFT missing IMFMediaEventGenerator".to_string());
-            };
-            let mut outputs = Vec::new();
-            let mut fed = false;
-            if self.need_input_credits > 0 {
-                self.transform
-                    .ProcessInput(0, &sample, 0)
-                    .map_err(|e| format!("GPU ProcessInput failed: {e}"))?;
-                self.need_input_credits -= 1;
-                fed = true;
-            }
-            for _ in 0..32 {
-                let event = ev_gen
-                    .GetEvent(MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0))
-                    .map_err(|e| format!("GPU GetEvent failed: {e}"))?;
-                let ev_type = event.GetType().map_err(|e| e.to_string())?;
-                if ev_type == METransformNeedInput.0 as u32 {
-                    if !fed {
-                        self.transform
-                            .ProcessInput(0, &sample, 0)
-                            .map_err(|e| format!("GPU ProcessInput failed: {e}"))?;
-                        fed = true;
-                    } else {
-                        self.need_input_credits += 1;
-                        break;
-                    }
-                } else if ev_type == METransformHaveOutput.0 as u32 {
-                    if let Some(frame) = self.drain_one_output()? {
-                        outputs.push(frame);
-                    }
-                    if fed {
-                        break;
-                    }
-                }
-            }
+            let outputs = self.encode_nv12_slot(idx)?;
             let encode_ms = t0.elapsed().as_secs_f32() * 1000.0;
             Ok(GpuStepResult::Frames {
                 frames: outputs,
