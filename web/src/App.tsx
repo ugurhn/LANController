@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Browsers, Cursor, FilmSlate, GearSix, Headphones, Monitor, ShieldCheck, SlidersHorizontal, X } from "@phosphor-icons/react";
 import { getActiveLocale, getDict, getNextLocale, LANG_STORAGE_KEY, LOCALE_LABELS, SUPPORTED_LOCALES, type Locale } from "./i18n";
 import { useAudioBridge } from "./hooks/useAudioBridge";
@@ -54,6 +54,10 @@ export function App() {
   const audioBridge = useAudioBridge({ token, deviceId, deviceSecret });
 
   const t = getDict(locale);
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
 
   const selectLocale = (next: Locale) => {
     localStorage.setItem(LANG_STORAGE_KEY, next);

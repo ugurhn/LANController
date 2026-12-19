@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "LANController Opera GX Bridge",
+  "name": "LANController Browser Bridge",
   "version": "1.0.0",
   "description": "Deep media, cross-origin iframe, episode, and tab controller bridge for LANController.",
   "icons": {

@@ -132,6 +132,10 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    document.documentElement.lang = lang;
+  }, [lang]);
+
+  useEffect(() => {
     void refresh();
     const id = window.setInterval(() => void refresh(), 1200);
     return () => window.clearInterval(id);
