@@ -40,8 +40,8 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_MPEG_SEQUENCE_HEADER,
     MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_SA_D3D11_AWARE, MF_TRANSFORM_ASYNC,
     MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, CODECAPI_AVEncCommonMeanBitRate,
-    CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVGOPSize,
-    CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode,
+    CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncMPVDefaultBPictureCount,
+    CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode,
 };
 use windows::Win32::System::Com::{
     CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_MULTITHREADED,
@@ -181,7 +181,8 @@ unsafe fn create_d3d11_hw_h264_mft(
             eAVEncCommonRateControlMode_CBR.0 as u32,
         );
         set_codec_u32(api, &CODECAPI_AVEncCommonMeanBitRate, bitrate_kbps * 1000);
-        set_codec_u32(api, &CODECAPI_AVEncMPVGOPSize, fps * 2);
+        set_codec_u32(api, &CODECAPI_AVEncMPVDefaultBPictureCount, 0);
+        set_codec_u32(api, &CODECAPI_AVEncMPVGOPSize, fps);
     }
 
     let out_type: IMFMediaType = MFCreateMediaType().map_err(|e| e.to_string())?;

@@ -417,6 +417,7 @@ export function ScreenView({
     let msObjectUrl: string | null = null;
     let pendingBuffers: Uint8Array[] = [];
     let lastTrimAt = 0;
+    let lastHardSeekAt = 0;
 
     const flushMse = () => {
       if (!sourceBuffer || sourceBuffer.updating || pendingBuffers.length === 0) return;
@@ -432,23 +433,40 @@ export function ScreenView({
     const syncMseLatency = () => {
       const video = videoRef.current;
       if (!video || !sourceBuffer || sourceBuffer.buffered.length === 0) return;
-      const end = sourceBuffer.buffered.end(sourceBuffer.buffered.length - 1);
-      const start = sourceBuffer.buffered.start(0);
-      if (end - video.currentTime > 0.35) {
+      const bufEnd = sourceBuffer.buffered.end(sourceBuffer.buffered.length - 1);
+      const bufStart = sourceBuffer.buffered.start(0);
+      const latency = bufEnd - video.currentTime;
+      const now = performance.now();
+
+      // Only hard-seek on genuine multi-second stalls (and request an IDR keyframe);
+      // otherwise use smooth playbackRate adjustment so Safari/VideoToolbox never stalls waiting for a GOP.
+      if (latency > 2.0 && now - lastHardSeekAt > 1500) {
+        lastHardSeekAt = now;
         try {
-          video.currentTime = Math.max(start, end - 0.06);
+          video.currentTime = Math.max(bufStart, bufEnd - 0.12);
+          video.playbackRate = 1.0;
         } catch {
           // ignore seek error during init
         }
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "keyframe" }));
+        }
+      } else if (latency > 0.65) {
+        if (video.playbackRate !== 1.15) video.playbackRate = 1.15;
+      } else if (latency > 0.32) {
+        if (video.playbackRate !== 1.06) video.playbackRate = 1.06;
+      } else {
+        if (video.playbackRate !== 1.0) video.playbackRate = 1.0;
       }
+
       if (video.paused && !pausedRef.current) {
         void video.play().catch(() => undefined);
       }
-      const now = performance.now();
-      if (!sourceBuffer.updating && now - lastTrimAt > 3000 && video.currentTime - start > 3.0) {
+      // Keep at least 3.5s behind currentTime so the active GOP's IDR keyframe is never evicted
+      if (!sourceBuffer.updating && now - lastTrimAt > 5000 && video.currentTime - bufStart > 5.0) {
         lastTrimAt = now;
         try {
-          sourceBuffer.remove(start, video.currentTime - 1.5);
+          sourceBuffer.remove(bufStart, video.currentTime - 3.5);
         } catch {
           // ignore trim errors
         }
@@ -605,8 +623,8 @@ export function ScreenView({
         }
       } else {
         frameCountRef.current += 1;
-        if (pendingBuffers.length > 24) {
-          // Drop stale queued fragments and request fresh IDR keyframe
+        if (pendingBuffers.length > 90) {
+          // Drop stale queued fragments only on severe stalls and request a fresh IDR keyframe
           pendingBuffers = [];
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: "keyframe" }));
