@@ -164,6 +164,7 @@ export const translations = {
     cinemaInputSection: "Giriş",
     cinemaCodecLabel: "Kodlayıcı",
     cinemaBitrateLabel: "Bitrate",
+    cinemaPipBtn: "PiP",
   },
   en: {
     authTitle: "LANController Sign In",
@@ -311,6 +312,7 @@ export const translations = {
     cinemaInputSection: "Input",
     cinemaCodecLabel: "Codec",
     cinemaBitrateLabel: "Bitrate",
+    cinemaPipBtn: "PiP",
   },
 } as const;
 

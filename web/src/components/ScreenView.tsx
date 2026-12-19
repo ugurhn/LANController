@@ -14,6 +14,7 @@ import {
   LockOpen,
   MagnifyingGlassPlus,
   Pause,
+  PictureInPicture,
   Play,
   Prohibit,
   SpeakerHigh,
@@ -49,6 +50,19 @@ const PRESETS = [
 ] as const;
 
 const SCREEN_PREFS_KEY = "lc_screen_prefs";
+const MOUSE_MODE_KEY = "lc_screen_mouse_mode";
+
+function loadMouseMode(): MouseMode {
+  try {
+    const raw = localStorage.getItem(MOUSE_MODE_KEY);
+    if (raw === "off" || raw === "touch" || raw === "pad") {
+      return raw;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return "pad";
+}
 
 interface StreamPrefs {
   maxWidth: number;
@@ -107,6 +121,7 @@ export function ScreenView({
   deviceId = "",
   deviceSecret = "",
   sensitivity = 2.0,
+  mediaPaused = true,
   audioBridge,
   send,
   locale,
@@ -115,6 +130,7 @@ export function ScreenView({
   deviceId?: string;
   deviceSecret?: string;
   sensitivity?: number;
+  mediaPaused?: boolean;
   audioBridge?: AudioBridgeController;
   send: (type: string, payload?: Record<string, unknown>) => void;
   locale?: Locale;
@@ -153,7 +169,14 @@ export function ScreenView({
   const [hudVisible, setHudVisible] = useState(true);
   const [locked, setLocked] = useState(false);
   const [showFsKeyboard, setShowFsKeyboard] = useState(false);
-  const [mouseMode, setMouseMode] = useState<MouseMode>("touch");
+  const [mouseMode, setMouseMode] = useState<MouseMode>(() => loadMouseMode());
+  const prevMouseModeRef = useRef<MouseMode>(mouseMode);
+  const [optimisticPaused, setOptimisticPaused] = useState<boolean | null>(null);
+  useEffect(() => {
+    setOptimisticPaused(null);
+  }, [mediaPaused]);
+  const effectiveMediaPaused = optimisticPaused ?? mediaPaused;
+  const [pipSupported, setPipSupported] = useState(false);
   const [ripple, setRipple] = useState<{ x: number; y: number; id: number } | null>(null);
   const [seekFeedback, setSeekFeedback] = useState<{ side: "left" | "right"; total: number; id: number } | null>(null);
   const seekAccumRef = useRef<{ side: "left" | "right"; total: number; timer: number | null }>({
@@ -706,6 +729,58 @@ export function ScreenView({
     setManualPaused((p) => !p);
   };
 
+  useEffect(() => {
+    const video = videoRef.current as (HTMLVideoElement & {
+      webkitSupportsPresentationMode?: (mode: string) => boolean;
+      disablePictureInPicture?: boolean;
+    }) | null;
+    if (!video || activeTransport !== "mse") {
+      setPipSupported(false);
+      return;
+    }
+    const webkitOk = typeof video.webkitSupportsPresentationMode === "function"
+      && video.webkitSupportsPresentationMode("picture-in-picture");
+    const stdOk = typeof document !== "undefined"
+      && Boolean((document as Document & { pictureInPictureEnabled?: boolean }).pictureInPictureEnabled)
+      && typeof video.requestPictureInPicture === "function";
+    setPipSupported(Boolean(webkitOk || stdOk));
+  }, [activeTransport, hasFrame]);
+
+  const togglePip = () => {
+    resetHudAutoHide();
+    const video = videoRef.current as (HTMLVideoElement & {
+      webkitSupportsPresentationMode?: (mode: string) => boolean;
+      webkitPresentationMode?: string;
+      webkitSetPresentationMode?: (mode: string) => void;
+    }) | null;
+    if (!video) return;
+    try {
+      if (typeof video.webkitSetPresentationMode === "function" && video.webkitSupportsPresentationMode?.("picture-in-picture")) {
+        const nextMode = video.webkitPresentationMode === "picture-in-picture" ? "inline" : "picture-in-picture";
+        video.webkitSetPresentationMode(nextMode);
+        return;
+      }
+      if (document.pictureInPictureElement === video) {
+        void document.exitPictureInPicture().catch(() => undefined);
+      } else if (typeof video.requestPictureInPicture === "function") {
+        void video.requestPictureInPicture().catch(() => undefined);
+      }
+    } catch {
+      // ignore browser PiP rejection
+    }
+  };
+
+  const applyMouseMode = (next: MouseMode, persist = true) => {
+    setMouseMode(next);
+    if (persist) {
+      try {
+        localStorage.setItem(MOUSE_MODE_KEY, next);
+      } catch {
+        // ignore storage errors
+      }
+    }
+  };
+
   const toggleFullscreen = () => {
     const next = !fullscreen;
     setFullscreen(next);
@@ -713,9 +788,11 @@ export function ScreenView({
     setLocked(false);
     setShowQualityPanel(false);
     if (next) {
-      // Enter clean Netflix-style viewing mode so left/right double-tap ±10s works immediately
-      setMouseMode("off");
+      // Remember user's mouse mode, temporarily switch to Cinema viewing (double-tap ±10s)
+      prevMouseModeRef.current = mouseMode;
+      applyMouseMode("off", false);
     } else {
+      applyMouseMode(prevMouseModeRef.current, false);
       setRotated90(false);
       setFillCrop(false);
       setShowFsKeyboard(false);
@@ -766,7 +843,8 @@ export function ScreenView({
 
   const cycleMouseMode = () => {
     resetHudAutoHide();
-    setMouseMode((m) => (m === "touch" ? "pad" : m === "pad" ? "off" : "touch"));
+    const next: MouseMode = mouseMode === "pad" ? "touch" : mouseMode === "touch" ? "off" : "pad";
+    applyMouseMode(next, true);
   };
 
   const mapNormAndAbs = (clientX: number, clientY: number) => {
@@ -1211,7 +1289,7 @@ export function ScreenView({
             <button
               key={m}
               type="button"
-              onClick={() => setMouseMode(m)}
+              onClick={() => applyMouseMode(m, true)}
               className={`min-h-[40px] rounded-xl text-xs font-medium cursor-pointer ${
                 mouseMode === m ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200"
               }`}
@@ -1511,6 +1589,16 @@ export function ScreenView({
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
+                  {pipSupported && (
+                    <button
+                      type="button"
+                      aria-label={t.cinemaPipBtn}
+                      onClick={togglePip}
+                      className="min-w-[44px] min-h-[44px] rounded-full bg-black/45 text-slate-100 flex items-center justify-center cursor-pointer"
+                    >
+                      <PictureInPicture size={20} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     aria-label={audioOn ? t.screenAudioOn : t.screenAudioOff}
@@ -1548,14 +1636,19 @@ export function ScreenView({
                   </button>
                   <button
                     type="button"
-                    aria-label={t.cinemaPlayPause}
+                    aria-label={effectiveMediaPaused ? t.play : t.pause}
                     onClick={() => {
                       resetHudAutoHide();
+                      setOptimisticPaused(!effectiveMediaPaused);
                       send("media:command", { action: "toggle" });
                     }}
                     className="pointer-events-auto w-16 h-16 rounded-full bg-black/55 backdrop-blur-md border border-white/25 text-white flex items-center justify-center cursor-pointer"
                   >
-                    <Play size={26} weight="fill" className="ml-0.5" />
+                    {effectiveMediaPaused ? (
+                      <Play size={26} weight="fill" className="ml-0.5" />
+                    ) : (
+                      <Pause size={26} weight="fill" />
+                    )}
                   </button>
                   <button
                     type="button"

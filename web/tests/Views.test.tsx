@@ -105,8 +105,9 @@ describe("TrackpadView, TabsView and SystemView", () => {
   });
 
   it("renders ScreenView with Live Keyboard, Cinema Mode ±10s transport, unified Settings sheet, and Screen Lock", () => {
+    localStorage.clear();
     const send = vi.fn();
-    render(<ScreenView token="tok" send={send} locale="en" sensitivity={2.0} />);
+    render(<ScreenView token="tok" send={send} locale="en" sensitivity={2.0} mediaPaused={false} />);
     expect(screen.getByRole("button", { name: /Cinema Mode/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Audio Off/i })).toBeInTheDocument();
     const kb = screen.getByLabelText(/Live Keyboard/i);
@@ -131,15 +132,16 @@ describe("TrackpadView, TabsView and SystemView", () => {
     expect(screen.getByRole("button", { name: /60 FPS/i })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Close/i }));
 
-    // Mouse mode toggle cycles cleanly between Touch, Pad, and Off
-    const mouseBtn = screen.getByRole("button", { name: /Mouse: Touch/i });
+    // Mouse mode defaults to Pad and cycles cleanly between Pad -> Touch -> Off
+    const mouseBtn = screen.getByRole("button", { name: /Mouse: Pad/i });
     fireEvent.click(mouseBtn);
-    expect(screen.getByRole("button", { name: /Mouse: Pad/i })).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: /Mouse: Pad/i }));
+    expect(screen.getByRole("button", { name: /Mouse: Touch/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Mouse: Touch/i }));
     expect(screen.getByRole("button", { name: /Mouse: Off/i })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Left Click/i })).not.toBeInTheDocument();
+    expect(localStorage.getItem("lc_screen_mouse_mode")).toBe("off");
 
-    // Enter Netflix-style Cinema Mode -> shows minimal scrim HUD with ±10s, Play/Pause, Lock, Rotate, Fill
+    // Enter Netflix-style Cinema Mode -> center button reflects mediaPaused=false (Pause) and toggles to Play
     fireEvent.click(screen.getByRole("button", { name: /Cinema Mode/i }));
     expect(screen.getByRole("button", { name: /Exit Full/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Rotate 90/i })).toBeInTheDocument();
@@ -148,8 +150,9 @@ describe("TrackpadView, TabsView and SystemView", () => {
     expect(send).toHaveBeenCalledWith("media:command", { action: "seekDelta", value: -10 });
     fireEvent.click(screen.getByRole("button", { name: /Seek forward 10s/i }));
     expect(send).toHaveBeenCalledWith("media:command", { action: "seekDelta", value: 10 });
-    fireEvent.click(screen.getByRole("button", { name: /Play or pause video/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Pause$/i }));
     expect(send).toHaveBeenCalledWith("media:command", { action: "toggle" });
+    expect(screen.getByRole("button", { name: /^Play$/i })).toBeInTheDocument();
 
     const lockBtn = screen.getByRole("button", { name: /Lock Screen/i });
     fireEvent.click(lockBtn);

@@ -266,6 +266,7 @@ export function App() {
             deviceId={deviceId}
             deviceSecret={deviceSecret}
             sensitivity={sensitivity}
+            mediaPaused={state.media.paused}
             audioBridge={audioBridge}
             send={send}
             locale={locale}
