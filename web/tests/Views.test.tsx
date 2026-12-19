@@ -104,17 +104,15 @@ describe("TrackpadView, TabsView and SystemView", () => {
     expect(onSens).toHaveBeenCalledWith(2.8);
   });
 
-  it("renders ScreenView with Live Keyboard, Mouse Off/Touch/Pad switch, Netflix HUD, and Screen Lock", () => {
+  it("renders ScreenView with Live Keyboard, Cinema Mode ±10s transport, unified Settings sheet, and Screen Lock", () => {
     const send = vi.fn();
     render(<ScreenView token="tok" send={send} locale="en" sensitivity={2.0} />);
-    expect(screen.getByText(/Live Screen/i)).toBeInTheDocument();
-    expect(screen.getByText(/Full HD/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Cinema Mode/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Audio Off/i })).toBeInTheDocument();
     const kb = screen.getByLabelText(/Live Keyboard/i);
     fireEvent.focus(kb);
     fireEvent.change(kb, { target: { value: "m" } });
     expect(send).toHaveBeenCalledWith("input:text", { text: "m" });
-    // Android Gboard cumulative value without sentinel reset (m -> me -> mrb -> merhaba)
     fireEvent.change(kb, { target: { value: "me" } });
     expect(send).toHaveBeenCalledWith("input:text", { text: "e" });
     fireEvent.change(kb, { target: { value: "m" } });
@@ -124,14 +122,16 @@ describe("TrackpadView, TabsView and SystemView", () => {
     fireEvent.keyDown(kb, { key: "Enter" });
     expect(send).toHaveBeenCalledWith("input:hotkey", { keys: ["enter"] });
 
-    // Custom quality & FPS tuning drawer
+    // Unified settings sheet holds presets, codec/quality, FPS, and display/input options
     fireEvent.click(screen.getByRole("button", { name: /Quality Settings/i }));
+    expect(screen.getByText(/Full HD/i)).toBeInTheDocument();
     const qSlider = screen.getByLabelText(/JPEG Quality/i);
     fireEvent.change(qSlider, { target: { value: "95" } });
     expect(screen.getByText(/95%/i)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /60 FPS/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Close/i }));
 
-    // Mouse mode toggle cycles/switches cleanly between Off, Touch, and Pad
+    // Mouse mode toggle cycles cleanly between Touch, Pad, and Off
     const mouseBtn = screen.getByRole("button", { name: /Mouse: Touch/i });
     fireEvent.click(mouseBtn);
     expect(screen.getByRole("button", { name: /Mouse: Pad/i })).toBeInTheDocument();
@@ -139,11 +139,18 @@ describe("TrackpadView, TabsView and SystemView", () => {
     expect(screen.getByRole("button", { name: /Mouse: Off/i })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Left Click/i })).not.toBeInTheDocument();
 
-    // Enter Fullscreen -> shows Lock, Rotate 90, Fill
-    fireEvent.click(screen.getByRole("button", { name: /Fullscreen/i }));
+    // Enter Netflix-style Cinema Mode -> shows minimal scrim HUD with ±10s, Play/Pause, Lock, Rotate, Fill
+    fireEvent.click(screen.getByRole("button", { name: /Cinema Mode/i }));
     expect(screen.getByRole("button", { name: /Exit Full/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Rotate 90/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /Fill/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Seek back 10s/i }));
+    expect(send).toHaveBeenCalledWith("media:command", { action: "seekDelta", value: -10 });
+    fireEvent.click(screen.getByRole("button", { name: /Seek forward 10s/i }));
+    expect(send).toHaveBeenCalledWith("media:command", { action: "seekDelta", value: 10 });
+    fireEvent.click(screen.getByRole("button", { name: /Play or pause video/i }));
+    expect(send).toHaveBeenCalledWith("media:command", { action: "toggle" });
+
     const lockBtn = screen.getByRole("button", { name: /Lock Screen/i });
     fireEvent.click(lockBtn);
     expect(screen.getByRole("button", { name: /Unlock Screen/i })).toBeInTheDocument();
@@ -172,12 +179,13 @@ describe("TrackpadView, TabsView and SystemView", () => {
       const { container } = render(<ScreenView token="tok" send={send} locale="en" sensitivity={2.0} />);
       expect(container.querySelector("canvas")).toBeInTheDocument();
 
+      fireEvent.click(screen.getByRole("button", { name: /Quality Settings/i }));
       const pauseBtn = screen.getByRole("button", { name: /Pause Screen/i });
       fireEvent.click(pauseBtn);
       expect(sentPayloads.some((p) => JSON.parse(p).type === "pause")).toBe(true);
       expect(screen.getByText(/Screen stream paused/i)).toBeInTheDocument();
 
-      const resumeBtn = screen.getByRole("button", { name: /Resume Screen/i });
+      const resumeBtn = screen.getAllByRole("button", { name: /Resume Screen/i })[0];
       fireEvent.click(resumeBtn);
       expect(sentPayloads.some((p) => JSON.parse(p).type === "resume")).toBe(true);
 

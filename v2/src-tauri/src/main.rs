@@ -1070,7 +1070,15 @@ fn run_h264_video_session(
                         let target_frame = Duration::from_secs_f64(1.0 / (cfg.fps.max(5) as f64));
                         let elapsed = t_start.elapsed();
                         if elapsed < target_frame {
-                            thread::sleep(target_frame - elapsed);
+                            let rem = target_frame - elapsed;
+                            // Windows default sleep tick is ~15.6ms; avoid sleeping on >60 FPS targets
+                            // so 120 Hz pacing is not quantized down to 60 FPS.
+                            if cfg.fps <= 60 && rem > Duration::from_millis(4) {
+                                thread::sleep(rem - Duration::from_millis(2));
+                            }
+                            while t_start.elapsed() < target_frame {
+                                thread::yield_now();
+                            }
                         }
                         continue;
                     }

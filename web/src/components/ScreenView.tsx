@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  ArrowsIn,
+  ArrowClockwise,
+  ArrowCounterClockwise,
   ArrowsOut,
   ArrowsOutSimple,
+  CaretLeft,
   CursorClick,
   DeviceRotate,
+  GearSix,
   HandTap,
   Keyboard,
   Lock,
@@ -13,9 +16,9 @@ import {
   Pause,
   Play,
   Prohibit,
-  SlidersHorizontal,
   SpeakerHigh,
   SpeakerSlash,
+  X,
 } from "@phosphor-icons/react";
 import { getDict, type Locale } from "../i18n";
 import { useAudioBridge, type AudioBridgeController } from "../hooks/useAudioBridge";
@@ -152,6 +155,14 @@ export function ScreenView({
   const [showFsKeyboard, setShowFsKeyboard] = useState(false);
   const [mouseMode, setMouseMode] = useState<MouseMode>("touch");
   const [ripple, setRipple] = useState<{ x: number; y: number; id: number } | null>(null);
+  const [seekFeedback, setSeekFeedback] = useState<{ side: "left" | "right"; total: number; id: number } | null>(null);
+  const seekAccumRef = useRef<{ side: "left" | "right"; total: number; timer: number | null }>({
+    side: "right",
+    total: 0,
+    timer: null,
+  });
+  const singleTapTimerRef = useRef<number | null>(null);
+  const cinemaTapRef = useRef<{ time: number; side: "left" | "center" | "right" }>({ time: 0, side: "center" });
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
@@ -232,7 +243,7 @@ export function ScreenView({
     };
   }, [fullscreen, hudVisible, locked, showFsKeyboard, showQualityPanel, resetHudAutoHide]);
 
-  // Rolling 1s FPS meter
+  // Rolling 1s FPS meter (uses true decoded frames via requestVideoFrameCallback on MSE when available)
   useEffect(() => {
     const id = window.setInterval(() => {
       setLiveFps(frameCountRef.current);
@@ -240,6 +251,30 @@ export function ScreenView({
     }, 1000);
     return () => window.clearInterval(id);
   }, []);
+
+  useEffect(() => {
+    const video = videoRef.current as (HTMLVideoElement & {
+      requestVideoFrameCallback?: (cb: () => void) => number;
+      cancelVideoFrameCallback?: (handle: number) => void;
+    }) | null;
+    if (!video || activeTransport !== "mse" || typeof video.requestVideoFrameCallback !== "function") {
+      return;
+    }
+    let handle = 0;
+    let cancelled = false;
+    const onFrame = () => {
+      if (cancelled) return;
+      frameCountRef.current += 1;
+      handle = video.requestVideoFrameCallback!(onFrame);
+    };
+    handle = video.requestVideoFrameCallback(onFrame);
+    return () => {
+      cancelled = true;
+      if (handle && typeof video.cancelVideoFrameCallback === "function") {
+        video.cancelVideoFrameCallback(handle);
+      }
+    };
+  }, [activeTransport]);
 
   // Track page visibility to automatically pause screen capture when tab/screen is hidden
   useEffect(() => {
@@ -622,7 +657,10 @@ export function ScreenView({
           triggerFallback();
         }
       } else {
-        frameCountRef.current += 1;
+        const video = videoRef.current as (HTMLVideoElement & { requestVideoFrameCallback?: unknown }) | null;
+        if (!video || typeof video.requestVideoFrameCallback !== "function") {
+          frameCountRef.current += 1;
+        }
         if (pendingBuffers.length > 90) {
           // Drop stale queued fragments only on severe stalls and request a fresh IDR keyframe
           pendingBuffers = [];
@@ -673,7 +711,11 @@ export function ScreenView({
     setFullscreen(next);
     setHudVisible(true);
     setLocked(false);
-    if (!next) {
+    setShowQualityPanel(false);
+    if (next) {
+      // Enter clean Netflix-style viewing mode so left/right double-tap ±10s works immediately
+      setMouseMode("off");
+    } else {
       setRotated90(false);
       setFillCrop(false);
       setShowFsKeyboard(false);
@@ -832,6 +874,27 @@ export function ScreenView({
     }
   };
 
+  const triggerCinemaSeek = useCallback(
+    (delta: number) => {
+      resetHudAutoHide();
+      const side: "left" | "right" = delta < 0 ? "left" : "right";
+      send("media:command", { action: "seekDelta", value: delta });
+      const acc = seekAccumRef.current;
+      if (acc.timer !== null) window.clearTimeout(acc.timer);
+      const nextTotal = acc.side === side ? acc.total + Math.abs(delta) : Math.abs(delta);
+      acc.side = side;
+      acc.total = nextTotal;
+      const id = Date.now();
+      setSeekFeedback({ side, total: nextTotal, id });
+      acc.timer = window.setTimeout(() => {
+        acc.total = 0;
+        acc.timer = null;
+        setSeekFeedback((cur) => (cur?.id === id ? null : cur));
+      }, 680);
+    },
+    [resetHudAutoHide, send],
+  );
+
   const onSurfacePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     clearLongPress();
     if (locked || zoom2x) return;
@@ -839,8 +902,33 @@ export function ScreenView({
     activeTouches.current.delete(e.pointerId);
 
     if (mouseMode === "off") {
-      if (activeTouches.current.size === 0 && !gestureStart.current.moved && fullscreen) {
-        setHudVisible((v) => !v);
+      if (activeTouches.current.size === 0 && !gestureStart.current.moved) {
+        if (!fullscreen) return;
+        const rect = (stageRef.current ?? e.currentTarget).getBoundingClientRect();
+        const vx = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+        const vy = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
+        const horiz = rotated90 ? vy : vx;
+        const side: "left" | "center" | "right" =
+          horiz < 0.36 ? "left" : horiz > 0.64 ? "right" : "center";
+        const now = Date.now();
+        const prevTap = cinemaTapRef.current;
+        if (side !== "center" && prevTap.side === side && now - prevTap.time < 280) {
+          if (singleTapTimerRef.current !== null) {
+            window.clearTimeout(singleTapTimerRef.current);
+            singleTapTimerRef.current = null;
+          }
+          cinemaTapRef.current = { time: now, side };
+          triggerCinemaSeek(side === "left" ? -10 : 10);
+          return;
+        }
+        cinemaTapRef.current = { time: now, side };
+        if (singleTapTimerRef.current !== null) {
+          window.clearTimeout(singleTapTimerRef.current);
+        }
+        singleTapTimerRef.current = window.setTimeout(() => {
+          singleTapTimerRef.current = null;
+          setHudVisible((v) => !v);
+        }, side === "center" ? 0 : 250);
       }
       return;
     }
@@ -904,138 +992,231 @@ export function ScreenView({
   const mouseLabel = mouseMode === "touch" ? t.mouseTouchBtn : mouseMode === "pad" ? t.mousePadBtn : t.mouseOffBtn;
   const MouseIcon = mouseMode === "pad" ? CursorClick : mouseMode === "touch" ? HandTap : Prohibit;
 
-  const qualityPills = (
-    <div className="flex items-center gap-1.5">
-      {PRESETS.map((p, idx) => {
-        const active = streamPrefs.maxWidth === p.maxWidth && streamPrefs.quality === p.quality;
-        return (
+  const resBadge =
+    streamPrefs.maxWidth === 0 ? t.nativeRes : streamPrefs.maxWidth >= 1920 ? "1080p" : streamPrefs.maxWidth >= 1280 ? "720p" : "480p";
+
+  const unifiedSettingsSheet = showQualityPanel && (
+    <div
+      className={
+        fullscreen
+          ? "fixed inset-x-0 bottom-0 z-[60] bg-[#0C0C0D]/95 backdrop-blur-xl border-t border-white/10 rounded-t-3xl p-4 pb-6 safe-bottom flex flex-col gap-4 max-h-[78vh] overflow-y-auto"
+          : "rounded-2xl bg-[#0C0C0D] border border-white/10 p-4 flex flex-col gap-4"
+      }
+    >
+      <div className="flex items-center justify-between">
+        <span className="text-sm font-semibold text-slate-100">{t.qualitySettings}</span>
+        <button
+          type="button"
+          aria-label={t.close}
+          onClick={() => setShowQualityPanel(false)}
+          className="min-w-[36px] min-h-[36px] rounded-full bg-white/10 text-slate-200 flex items-center justify-center cursor-pointer"
+        >
+          <X size={16} />
+        </button>
+      </div>
+
+      {/* Presets & Stream */}
+      <div className="flex flex-col gap-2.5">
+        <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+          {t.cinemaStreamSection}
+        </span>
+        <div className="grid grid-cols-3 gap-2">
+          {PRESETS.map((p, idx) => {
+            const active = streamPrefs.maxWidth === p.maxWidth && streamPrefs.fps === p.fps;
+            return (
+              <button
+                key={p.key}
+                type="button"
+                onClick={() =>
+                  updateStreamPrefs({
+                    maxWidth: p.maxWidth,
+                    quality: p.quality,
+                    fps: p.fps,
+                    bitrateKbps: p.bitrateKbps,
+                  })
+                }
+                className={`min-h-[42px] rounded-xl text-xs font-medium cursor-pointer ${
+                  active ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200"
+                }`}
+              >
+                {presetLabels[idx]}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-slate-300">{t.resolutionLabel}</span>
+          <div className="flex items-center gap-1">
+            {[
+              { label: "480p", w: 854 },
+              { label: "720p", w: 1280 },
+              { label: "1080p", w: 1920 },
+              { label: t.nativeRes, w: 0 },
+            ].map((opt) => (
+              <button
+                key={opt.w}
+                type="button"
+                onClick={() => updateStreamPrefs({ maxWidth: opt.w })}
+                className={`min-h-[34px] px-2.5 rounded-lg text-xs cursor-pointer ${
+                  streamPrefs.maxWidth === opt.w ? "bg-[#E11D48] text-white font-medium" : "bg-[#181818] text-slate-300"
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-slate-300 truncate">{t.cinemaCodecLabel} · {activeEncoder}</span>
+          <div className="flex items-center gap-1 shrink-0">
+            {(["auto", "h264", "mjpeg"] as const).map((c) => (
+              <button
+                key={c}
+                type="button"
+                onClick={() => updateStreamPrefs({ codec: c })}
+                className={`min-h-[34px] px-2.5 rounded-lg text-xs uppercase cursor-pointer ${
+                  streamPrefs.codec === c ? "bg-[#E11D48] text-white font-medium" : "bg-[#181818] text-slate-300"
+                }`}
+              >
+                {c}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {activeTransport !== "mjpeg" ? (
+          <label className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-300">{t.cinemaBitrateLabel}</span>
+              <span className="text-slate-100 font-semibold tabular-mono">
+                {(streamPrefs.bitrateKbps / 1000).toFixed(1)} Mbps
+              </span>
+            </div>
+            <input
+              type="range"
+              min={1500}
+              max={20000}
+              step={500}
+              aria-label={t.cinemaBitrateLabel}
+              value={streamPrefs.bitrateKbps}
+              onChange={(e) => updateStreamPrefs({ bitrateKbps: Number(e.target.value) })}
+              className="w-full accent-[#E11D48] cursor-pointer"
+            />
+          </label>
+        ) : (
+          <label className="flex flex-col gap-1.5">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-slate-300">{t.jpegQualityLabel}</span>
+              <span className="text-slate-100 font-semibold tabular-mono">{streamPrefs.quality}%</span>
+            </div>
+            <input
+              type="range"
+              min={25}
+              max={95}
+              step={5}
+              aria-label={t.jpegQualityLabel}
+              value={streamPrefs.quality}
+              onChange={(e) => updateStreamPrefs({ quality: Number(e.target.value) })}
+              className="w-full accent-[#E11D48] cursor-pointer"
+            />
+          </label>
+        )}
+
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-slate-300">{t.targetFpsLabel}</span>
+          <div className="flex items-center gap-1">
+            {(activeTransport === "mjpeg" ? [15, 30, 60] : [30, 60, 120]).map((fpsVal) => (
+              <button
+                key={fpsVal}
+                type="button"
+                onClick={() => updateStreamPrefs({ fps: fpsVal })}
+                className={`min-h-[34px] px-2.5 rounded-lg text-xs tabular-mono cursor-pointer ${
+                  streamPrefs.fps === fpsVal ? "bg-[#E11D48] text-white font-medium" : "bg-[#181818] text-slate-300"
+                }`}
+              >
+                {fpsVal} FPS
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* Display */}
+      <div className="flex flex-col gap-2 pt-2 border-t border-white/10">
+        <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+          {t.cinemaDisplaySection}
+        </span>
+        <div className="grid grid-cols-3 gap-2">
           <button
-            key={p.key}
             type="button"
-            onClick={() => {
-              resetHudAutoHide();
-              updateStreamPrefs({
-                maxWidth: p.maxWidth,
-                quality: p.quality,
-                fps: p.fps,
-                bitrateKbps: p.bitrateKbps,
-              });
-            }}
-            className={`min-h-[38px] px-2.5 rounded-xl text-xs whitespace-nowrap ${
-              active ? "bg-[#E11D48] text-white font-medium" : "bg-[#181818] text-slate-300"
+            onClick={toggleManualPause}
+            className={`min-h-[40px] rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
+              manualPaused ? "bg-amber-600 text-white" : "bg-[#181818] text-slate-200"
             }`}
           >
-            {presetLabels[idx]}
+            {manualPaused ? <Play size={14} weight="fill" /> : <Pause size={14} />}
+            {manualPaused ? t.screenResumeBtn : t.screenPauseBtn}
           </button>
-        );
-      })}
-      <button
-        type="button"
-        aria-label={t.qualitySettings}
-        onClick={() => setShowQualityPanel((s) => !s)}
-        className={`min-w-[38px] min-h-[38px] rounded-xl flex items-center justify-center ${
-          showQualityPanel ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-300"
-        }`}
-      >
-        <SlidersHorizontal size={16} />
-      </button>
-    </div>
-  );
-
-  const customQualityPanel = showQualityPanel && (
-    <div className="rounded-2xl bg-[#0C0C0D]/95 border border-white/10 p-3 flex flex-col gap-3">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-slate-300">{t.resolutionLabel}</span>
-        <div className="flex items-center gap-1.5">
-          {[
-            { label: "480p", w: 854 },
-            { label: "720p", w: 1280 },
-            { label: "1080p", w: 1920 },
-            { label: t.nativeRes, w: 0 },
-          ].map((opt) => (
-            <button
-              key={opt.w}
-              type="button"
-              onClick={() => updateStreamPrefs({ maxWidth: opt.w })}
-              className={`min-h-[34px] px-2.5 rounded-lg text-xs whitespace-nowrap ${
-                streamPrefs.maxWidth === opt.w ? "bg-[#E11D48] text-white font-medium" : "bg-[#181818] text-slate-300"
-              }`}
-            >
-              {opt.label}
-            </button>
-          ))}
+          <button
+            type="button"
+            onClick={() => setZoom2x((z) => !z)}
+            className={`min-h-[40px] rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
+              zoom2x ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200"
+            }`}
+          >
+            <MagnifyingGlassPlus size={14} /> 2x
+          </button>
+          <button
+            type="button"
+            onClick={() => setFillCrop((f) => !f)}
+            className={`min-h-[40px] rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer ${
+              fillCrop ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200"
+            }`}
+          >
+            <ArrowsOutSimple size={14} /> {fillCrop ? t.screenFitScreen : t.screenFillCrop}
+          </button>
         </div>
+
+        {monitors.length > 1 && (
+          <div className="flex gap-2 overflow-x-auto pt-1">
+            {monitors.map((m) => (
+              <button
+                key={m.index}
+                type="button"
+                onClick={() => setMonitorIdx(m.index)}
+                className={`min-h-[36px] px-3 rounded-xl text-xs shrink-0 cursor-pointer ${
+                  monitorIdx === m.index ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-300"
+                }`}
+              >
+                {t.monitorLabel} {m.index + 1} ({m.width}×{m.height})
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-slate-300">Codec ({activeEncoder})</span>
-        <div className="flex items-center gap-1.5">
-          {(["auto", "h264", "mjpeg"] as const).map((c) => (
+      {/* Input */}
+      <div className="flex flex-col gap-2 pt-2 border-t border-white/10">
+        <span className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+          {t.cinemaInputSection}
+        </span>
+        <div className="grid grid-cols-3 gap-2">
+          {([
+            ["off", t.mouseOffBtn],
+            ["touch", t.mouseTouchBtn],
+            ["pad", t.mousePadBtn],
+          ] as const).map(([m, label]) => (
             <button
-              key={c}
+              key={m}
               type="button"
-              onClick={() => updateStreamPrefs({ codec: c })}
-              className={`min-h-[34px] px-2.5 rounded-lg text-xs uppercase whitespace-nowrap ${
-                streamPrefs.codec === c ? "bg-[#E11D48] text-white font-medium" : "bg-[#181818] text-slate-300"
+              onClick={() => setMouseMode(m)}
+              className={`min-h-[40px] rounded-xl text-xs font-medium cursor-pointer ${
+                mouseMode === m ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200"
               }`}
             >
-              {c}
-            </button>
-          ))}
-        </div>
-      </div>
-
-      {activeTransport !== "mjpeg" ? (
-        <label className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-slate-300">H.264 Bitrate</span>
-            <span className="text-[#E11D48] font-semibold tabular-mono">
-              {(streamPrefs.bitrateKbps / 1000).toFixed(1)} Mbps
-            </span>
-          </div>
-          <input
-            type="range"
-            min={1500}
-            max={20000}
-            step={500}
-            aria-label="H.264 Bitrate"
-            value={streamPrefs.bitrateKbps}
-            onChange={(e) => updateStreamPrefs({ bitrateKbps: Number(e.target.value) })}
-            className="w-full accent-[#E11D48]"
-          />
-        </label>
-      ) : (
-        <label className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="text-slate-300">{t.jpegQualityLabel}</span>
-            <span className="text-[#E11D48] font-semibold tabular-mono">{streamPrefs.quality}%</span>
-          </div>
-          <input
-            type="range"
-            min={25}
-            max={95}
-            step={5}
-            aria-label={t.jpegQualityLabel}
-            value={streamPrefs.quality}
-            onChange={(e) => updateStreamPrefs({ quality: Number(e.target.value) })}
-            className="w-full accent-[#E11D48]"
-          />
-        </label>
-      )}
-
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-slate-300">{t.targetFpsLabel}</span>
-        <div className="flex items-center gap-1.5">
-          {(activeTransport === "mjpeg" ? [15, 30, 60] : [30, 60, 120]).map((fpsVal) => (
-            <button
-              key={fpsVal}
-              type="button"
-              onClick={() => updateStreamPrefs({ fps: fpsVal })}
-              className={`min-h-[34px] px-2.5 rounded-lg text-xs whitespace-nowrap ${
-                streamPrefs.fps === fpsVal ? "bg-[#E11D48] text-white font-medium" : "bg-[#181818] text-slate-300"
-              }`}
-            >
-              {fpsVal} FPS
+              {label}
             </button>
           ))}
         </div>
@@ -1168,111 +1349,113 @@ export function ScreenView({
           )}
         </div>
         {isPaused ? (
-          <div className="absolute inset-0 bg-black/75 backdrop-blur-sm flex flex-col items-center justify-center gap-2 text-center px-6">
+          <div className="absolute inset-0 bg-black/75 backdrop-blur-sm flex flex-col items-center justify-center gap-3 text-center px-6">
             <span className="text-xs font-medium text-slate-200">{t.screenPausedOverlay}</span>
+            <button
+              type="button"
+              onClick={toggleManualPause}
+              className="min-h-[44px] px-5 rounded-full bg-[#E11D48] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+            >
+              <Play size={14} weight="fill" /> {t.screenResumeBtn}
+            </button>
           </div>
         ) : !hasFrame ? (
           <div className="absolute inset-0 flex items-center justify-center text-xs text-slate-500">
             {t.screenConnecting}
           </div>
         ) : null}
+
+        {/* Corner status + expand trigger on normal preview */}
+        {!fullscreen && !isPaused && hasFrame && (
+          <div className="pointer-events-none absolute inset-x-3 bottom-3 flex items-center justify-between">
+            <span className="px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-md text-[11px] font-medium text-slate-200 tabular-mono">
+              {resBadge} · {liveFps > 0 ? `${liveFps} FPS` : activeEncoder}
+            </span>
+          </div>
+        )}
+
+        {/* Netflix-style double-tap ±10s feedback indicator */}
+        {seekFeedback && (
+          <div
+            key={seekFeedback.id}
+            aria-hidden="true"
+            className={`cinema-seek-badge pointer-events-none fixed top-1/2 -translate-y-1/2 z-[55] w-24 h-24 rounded-full bg-black/65 backdrop-blur-md border border-white/15 flex flex-col items-center justify-center gap-1 text-white ${
+              seekFeedback.side === "left" ? "left-[14%]" : "right-[14%]"
+            }`}
+          >
+            {seekFeedback.side === "left" ? (
+              <ArrowCounterClockwise size={26} weight="bold" />
+            ) : (
+              <ArrowClockwise size={26} weight="bold" />
+            )}
+            <span className="text-xs font-semibold tabular-mono">
+              {seekFeedback.side === "left" ? `-${seekFeedback.total}s` : `+${seekFeedback.total}s`}
+            </span>
+          </div>
+        )}
       </div>
 
-      {/* Normal Mode Controls (cleanly grouped outside Fullscreen) */}
+      {/* Normal Mode: Clean hero + single primary bar + unified settings sheet */}
       {!fullscreen && (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-2 order-first">
-            <div className="flex flex-wrap items-center gap-2 min-w-0">
-              <span className="text-sm font-semibold text-slate-100 whitespace-nowrap">{t.liveScreenTitle}</span>
-              {liveFps > 0 && !isPaused && (
-                <span className="px-2 py-0.5 rounded-md bg-[#181818] text-[11px] font-medium text-emerald-400 tabular-mono whitespace-nowrap">
-                  {liveFps} FPS
-                </span>
-              )}
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
               <button
                 type="button"
-                aria-label={manualPaused ? t.screenResumeBtn : t.screenPauseBtn}
-                onClick={toggleManualPause}
-                className={`min-h-[40px] px-2.5 rounded-xl text-xs flex items-center gap-1 font-medium whitespace-nowrap ${
-                  manualPaused ? "bg-amber-600 text-white" : "bg-[#181818] text-slate-300 border border-white/10"
-                }`}
+                onClick={toggleFullscreen}
+                className="min-h-[44px] px-4 rounded-xl bg-[#E11D48] text-white text-xs font-semibold flex items-center gap-2 whitespace-nowrap cursor-pointer"
               >
-                {manualPaused ? <Play size={14} weight="fill" /> : <Pause size={14} />}
-                <span>{manualPaused ? t.screenResumeBtn : t.screenPauseBtn}</span>
+                <ArrowsOut size={16} weight="bold" /> {t.cinemaModeBtn}
               </button>
               <button
                 type="button"
+                aria-label={audioOn ? t.screenAudioOn : t.screenAudioOff}
                 onClick={toggleAudio}
-                className={`min-h-[40px] px-3 rounded-xl text-xs flex items-center gap-1.5 font-medium whitespace-nowrap ${
-                  audioOn ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-300 border border-white/10"
+                className={`min-h-[44px] px-3.5 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+                  audioOn ? "bg-white/15 text-white border border-[#E11D48]/60" : "bg-[#141416] text-slate-300 border border-white/10"
                 }`}
               >
-                {audioOn ? <SpeakerHigh size={15} weight="fill" /> : <SpeakerSlash size={15} />}
+                {audioOn ? <SpeakerHigh size={16} weight="fill" /> : <SpeakerSlash size={16} />}
                 {audioOn ? t.screenAudioOn : t.screenAudioOff}
               </button>
             </div>
-            <button
-              type="button"
-              onClick={toggleFullscreen}
-              className="min-h-[40px] px-3 rounded-xl text-xs bg-[#E11D48] text-white font-medium flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <ArrowsOut size={15} /> {t.screenFullscreen}
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={cycleMouseMode}
-                className={`min-h-[38px] px-3 rounded-xl text-xs flex items-center gap-1.5 font-medium whitespace-nowrap ${
+                aria-label={mouseLabel}
+                className={`min-h-[44px] px-3 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
                   mouseMode === "off"
-                    ? "bg-[#181818] text-slate-400 border border-white/10"
-                    : "bg-[#181818] text-slate-100 border border-[#E11D48]/50"
+                    ? "bg-[#141416] text-slate-400 border border-white/10"
+                    : "bg-[#141416] text-slate-100 border border-white/20"
                 }`}
               >
-                <MouseIcon size={15} /> {mouseLabel}
+                <MouseIcon size={16} />
+                <span className="hidden sm:inline">{mouseLabel}</span>
               </button>
               <button
                 type="button"
-                onClick={() => setZoom2x((z) => !z)}
-                className={`min-h-[38px] px-2.5 rounded-xl text-xs flex items-center gap-1 ${
-                  zoom2x ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-300"
+                aria-label={t.qualitySettings}
+                onClick={() => setShowQualityPanel((s) => !s)}
+                className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center cursor-pointer ${
+                  showQualityPanel ? "bg-[#E11D48] text-white" : "bg-[#141416] text-slate-200 border border-white/10"
                 }`}
               >
-                <MagnifyingGlassPlus size={14} /> 2x
+                <GearSix size={18} weight={showQualityPanel ? "fill" : "regular"} />
               </button>
             </div>
-            {qualityPills}
           </div>
 
-          {monitors.length > 1 && (
-            <div className="flex gap-2 overflow-x-auto">
-              {monitors.map((m) => (
-                <button
-                  key={m.index}
-                  type="button"
-                  onClick={() => setMonitorIdx(m.index)}
-                  className={`min-h-[36px] px-3 rounded-xl text-xs shrink-0 ${
-                    monitorIdx === m.index ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-300"
-                  }`}
-                >
-                  {t.monitorLabel} {m.index + 1} ({m.width}×{m.height})
-                </button>
-              ))}
-            </div>
-          )}
-
-          {customQualityPanel}
+          {unifiedSettingsSheet}
           {mouseButtonsRow}
           <LiveKeyboardInput send={send} locale={locale} showQuickKeys />
         </>
       )}
 
-      {/* Fullscreen Netflix-Style Overlay HUD */}
+      {/* Fullscreen Netflix-Style Cinema Mode HUD */}
       {fullscreen && (
         <>
-          {/* Left-edge Lock Pill (always accessible even when locked) */}
+          {/* Quiet Left-edge Lock Pill */}
           {(hudVisible || locked) && (
             <button
               type="button"
@@ -1280,108 +1463,123 @@ export function ScreenView({
               onClick={() => {
                 setLocked((v) => {
                   const next = !v;
-                  if (!next) {
-                    setHudVisible(true);
-                  }
+                  if (!next) setHudVisible(true);
+                  else setShowQualityPanel(false);
                   return next;
                 });
               }}
-              className={`fixed left-3 top-1/2 -translate-y-1/2 z-50 min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center backdrop-blur-md border transition-opacity ${
+              className={`fixed left-3 top-1/2 -translate-y-1/2 z-50 min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center backdrop-blur-md border cursor-pointer ${
                 locked
-                  ? "bg-black/60 border-[#E11D48]/60 text-[#E11D48] opacity-55 hover:opacity-100"
-                  : "bg-black/75 border-white/15 text-slate-200"
+                  ? "bg-black/60 border-[#E11D48]/60 text-[#E11D48] opacity-65"
+                  : "bg-black/45 border-white/15 text-slate-100"
               }`}
             >
-              {locked ? <Lock size={20} weight="fill" /> : <LockOpen size={20} />}
+              {locked ? <Lock size={19} weight="fill" /> : <LockOpen size={19} />}
             </button>
           )}
 
-          {/* Small subtle corner button to summon HUD if Mouse mode steals taps */}
+          {/* Minimal corner HUD summoner when Mouse mode steals screen taps */}
           {!locked && !hudVisible && mouseMode !== "off" && (
             <button
               type="button"
               aria-label={t.screenShowHud}
               onClick={() => setHudVisible(true)}
-              className="fixed top-3 right-3 z-50 min-h-[40px] px-3 rounded-full bg-black/55 border border-white/15 text-xs text-slate-200 backdrop-blur-md"
+              className="fixed top-3 right-3 z-50 min-w-[44px] min-h-[44px] rounded-full bg-black/50 border border-white/15 text-slate-100 backdrop-blur-md flex items-center justify-center cursor-pointer"
             >
-              {t.screenShowHud}
+              <GearSix size={18} />
             </button>
           )}
 
           {!locked && hudVisible && (
             <>
-              <div className="fixed top-3 inset-x-3 z-50 flex flex-wrap items-center justify-between gap-2 bg-black/75 backdrop-blur-md border border-white/10 rounded-2xl p-2 safe-top">
-                <div className="flex flex-wrap items-center gap-2">
+              {/* Top Gradient Scrim Bar (Back + Live Tag | Audio + Unified Settings) */}
+              <div className="cinema-scrim-top fixed top-0 inset-x-0 z-40 px-4 pt-3 pb-10 safe-top flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
                   <button
                     type="button"
+                    aria-label={t.screenExitFullscreen}
                     onClick={toggleFullscreen}
-                    className="min-h-[40px] px-3 rounded-xl text-xs bg-[#181818] text-slate-100 flex items-center gap-1.5 whitespace-nowrap"
+                    className="min-w-[44px] min-h-[44px] rounded-full bg-black/40 text-white flex items-center justify-center cursor-pointer"
                   >
-                    <ArrowsIn size={15} /> {t.screenExitFullscreen}
+                    <CaretLeft size={22} weight="bold" />
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      resetHudAutoHide();
-                      setRotated90((r) => !r);
-                    }}
-                    className={`min-h-[40px] px-3 rounded-xl text-xs flex items-center gap-1.5 whitespace-nowrap ${
-                      rotated90 ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200"
-                    }`}
-                  >
-                    <DeviceRotate size={15} /> {t.screenRotate90}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      resetHudAutoHide();
-                      setFillCrop((f) => !f);
-                    }}
-                    className={`min-h-[40px] px-3 rounded-xl text-xs flex items-center gap-1.5 whitespace-nowrap ${
-                      fillCrop ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200"
-                    }`}
-                  >
-                    <ArrowsOutSimple size={15} /> {fillCrop ? t.screenFitScreen : t.screenFillCrop}
-                  </button>
+                  <div className="flex flex-col min-w-0">
+                    <span className="text-sm font-semibold text-white truncate">{t.liveScreenTitle}</span>
+                    <span className="text-[11px] text-slate-300 tabular-mono">
+                      {resBadge} · {liveFps > 0 ? `${liveFps} FPS` : activeEncoder}
+                    </span>
+                  </div>
                 </div>
-
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 shrink-0">
                   <button
                     type="button"
-                    aria-label={manualPaused ? t.screenResumeBtn : t.screenPauseBtn}
-                    onClick={toggleManualPause}
-                    className={`min-h-[40px] px-2.5 rounded-xl text-xs flex items-center gap-1 font-medium whitespace-nowrap ${
-                      manualPaused ? "bg-amber-600 text-white" : "bg-[#181818] text-slate-200"
+                    aria-label={audioOn ? t.screenAudioOn : t.screenAudioOff}
+                    onClick={toggleAudio}
+                    className={`min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center cursor-pointer ${
+                      audioOn ? "bg-[#E11D48] text-white" : "bg-black/45 text-slate-100"
                     }`}
                   >
-                    {manualPaused ? <Play size={14} weight="fill" /> : <Pause size={14} />}
+                    {audioOn ? <SpeakerHigh size={20} weight="fill" /> : <SpeakerSlash size={20} />}
                   </button>
                   <button
                     type="button"
-                    onClick={toggleAudio}
-                    className={`min-h-[40px] px-3 rounded-xl text-xs flex items-center gap-1.5 font-medium whitespace-nowrap ${
-                      audioOn ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200"
+                    aria-label={t.qualitySettings}
+                    onClick={() => setShowQualityPanel((s) => !s)}
+                    className={`min-w-[44px] min-h-[44px] rounded-full flex items-center justify-center cursor-pointer ${
+                      showQualityPanel ? "bg-[#E11D48] text-white" : "bg-black/45 text-slate-100"
                     }`}
                   >
-                    {audioOn ? <SpeakerHigh size={15} weight="fill" /> : <SpeakerSlash size={15} />}
-                    {audioOn ? t.screenAudioOn : t.screenAudioOff}
+                    <GearSix size={20} weight={showQualityPanel ? "fill" : "regular"} />
                   </button>
                 </div>
               </div>
 
-              <div className="fixed bottom-3 inset-x-3 z-50 flex flex-col gap-2 bg-black/75 backdrop-blur-md border border-white/10 rounded-2xl p-2 safe-bottom">
-                {customQualityPanel}
+              {/* Center Netflix Transport (-10s · Play/Pause · +10s) */}
+              {!showQualityPanel && !showFsKeyboard && (
+                <div className="pointer-events-none fixed inset-0 z-30 flex items-center justify-center gap-10">
+                  <button
+                    type="button"
+                    aria-label={t.cinemaSeekBack}
+                    onClick={() => triggerCinemaSeek(-10)}
+                    className="pointer-events-auto w-14 h-14 rounded-full bg-black/45 backdrop-blur-sm text-white flex flex-col items-center justify-center cursor-pointer"
+                  >
+                    <ArrowCounterClockwise size={22} weight="bold" />
+                    <span className="text-[10px] font-semibold tabular-mono -mt-0.5">10</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t.cinemaPlayPause}
+                    onClick={() => {
+                      resetHudAutoHide();
+                      send("media:command", { action: "toggle" });
+                    }}
+                    className="pointer-events-auto w-16 h-16 rounded-full bg-black/55 backdrop-blur-md border border-white/25 text-white flex items-center justify-center cursor-pointer"
+                  >
+                    <Play size={26} weight="fill" className="ml-0.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={t.cinemaSeekFwd}
+                    onClick={() => triggerCinemaSeek(10)}
+                    className="pointer-events-auto w-14 h-14 rounded-full bg-black/45 backdrop-blur-sm text-white flex flex-col items-center justify-center cursor-pointer"
+                  >
+                    <ArrowClockwise size={22} weight="bold" />
+                    <span className="text-[10px] font-semibold tabular-mono -mt-0.5">10</span>
+                  </button>
+                </div>
+              )}
+
+              {/* Bottom Gradient Scrim Bar */}
+              <div className="cinema-scrim-bottom fixed bottom-0 inset-x-0 z-40 px-4 pt-10 pb-3 safe-bottom flex flex-col gap-2">
                 {showFsKeyboard && <LiveKeyboardInput send={send} locale={locale} showQuickKeys={false} />}
                 {mouseButtonsRow}
-                <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
                       onClick={cycleMouseMode}
-                      className={`min-h-[40px] px-3 rounded-xl text-xs flex items-center gap-1.5 font-medium whitespace-nowrap ${
-                        mouseMode === "off"
-                          ? "bg-[#181818] text-slate-400"
-                          : "bg-[#181818] text-slate-100 border border-[#E11D48]/50"
+                      className={`min-h-[40px] px-3 rounded-full text-xs font-medium flex items-center gap-1.5 backdrop-blur-sm cursor-pointer ${
+                        mouseMode === "off" ? "bg-black/40 text-slate-300" : "bg-white/15 text-white"
                       }`}
                     >
                       <MouseIcon size={15} /> {mouseLabel}
@@ -1390,21 +1588,58 @@ export function ScreenView({
                       type="button"
                       aria-label={t.liveKeyboardLabel}
                       onClick={() => setShowFsKeyboard((k) => !k)}
-                      className={`min-w-[40px] min-h-[40px] px-2.5 rounded-xl text-xs flex items-center justify-center ${
-                        showFsKeyboard ? "bg-[#E11D48] text-white" : "bg-[#181818] text-slate-200"
+                      className={`min-w-[40px] min-h-[40px] rounded-full flex items-center justify-center backdrop-blur-sm cursor-pointer ${
+                        showFsKeyboard ? "bg-[#E11D48] text-white" : "bg-black/40 text-slate-200"
                       }`}
                     >
                       <Keyboard size={16} />
                     </button>
-                    {liveFps > 0 && (
-                      <span className="text-[11px] text-emerald-400 font-medium tabular-mono px-1">
-                        {liveFps} FPS
-                      </span>
-                    )}
                   </div>
-                  {qualityPills}
+                  {mouseMode === "off" && (
+                    <span className="hidden sm:inline text-[11px] text-slate-300/80">
+                      {t.cinemaDoubleTapHint}
+                    </span>
+                  )}
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      aria-label={t.screenRotate90}
+                      onClick={() => {
+                        resetHudAutoHide();
+                        setRotated90((r) => !r);
+                      }}
+                      className={`min-w-[40px] min-h-[40px] px-2.5 rounded-full text-xs font-medium flex items-center gap-1 backdrop-blur-sm cursor-pointer ${
+                        rotated90 ? "bg-[#E11D48] text-white" : "bg-black/40 text-slate-200"
+                      }`}
+                    >
+                      <DeviceRotate size={16} />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={fillCrop ? t.screenFitScreen : t.screenFillCrop}
+                      onClick={() => {
+                        resetHudAutoHide();
+                        setFillCrop((f) => !f);
+                      }}
+                      className={`min-h-[40px] px-3 rounded-full text-xs font-medium flex items-center gap-1 backdrop-blur-sm cursor-pointer ${
+                        fillCrop ? "bg-[#E11D48] text-white" : "bg-black/40 text-slate-200"
+                      }`}
+                    >
+                      <ArrowsOutSimple size={15} />
+                      <span>{fillCrop ? t.screenFitScreen : t.screenFillCrop}</span>
+                    </button>
+                  </div>
                 </div>
               </div>
+
+              {/* Unified Settings Bottom Sheet (scrim backdrop dismisses on tap) */}
+              {showQualityPanel && (
+                <div
+                  className="fixed inset-0 z-[58] bg-black/55 backdrop-blur-[2px]"
+                  onClick={() => setShowQualityPanel(false)}
+                />
+              )}
+              {unifiedSettingsSheet}
             </>
           )}
         </>
