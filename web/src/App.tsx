@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Browsers, Cursor, FilmSlate, GearSix, Headphones, Monitor, ShieldCheck, SlidersHorizontal, X } from "@phosphor-icons/react";
-import { getActiveLocale, getDict, LANG_STORAGE_KEY, type Locale } from "./i18n";
+import { getActiveLocale, getDict, getNextLocale, LANG_STORAGE_KEY, type Locale } from "./i18n";
 import { useAudioBridge } from "./hooks/useAudioBridge";
 import { getDeviceName, getOrCreateDeviceId, useControllerSocket } from "./hooks/useControllerSocket";
 import { VideoRemote } from "./components/VideoRemote";
@@ -56,7 +56,7 @@ export function App() {
   const t = getDict(locale);
 
   const toggleLocale = () => {
-    const next: Locale = locale === "tr" ? "en" : "tr";
+    const next = getNextLocale(locale);
     localStorage.setItem(LANG_STORAGE_KEY, next);
     setLocale(next);
   };

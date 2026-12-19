@@ -270,7 +270,7 @@ export function VideoRemote({
                         : "bg-[#161618] border-white/10 text-slate-200 active:bg-[#222226]"
                     }`}
                   >
-                    {sub.label}
+                    {sub.id === "ytcap-toggle" ? (sub.active ? t.captionsOn : t.captionsOff) : sub.label}
                   </button>
                 ))}
               </div>

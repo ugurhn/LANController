@@ -89,14 +89,13 @@ function selectYouTubeQualityViaMenu(label: string): void {
 }
 
 function collectYouTubeSubtitles(ytPlayer: YTMoviePlayer) {
-  const isTR = (navigator.language || "").toLowerCase().startsWith("tr");
   const subtitles: Array<{ id: string; label: string; active: boolean }> = [];
   const ccBtn = document.querySelector<HTMLElement>(".ytp-subtitles-button");
   if (ccBtn && ccBtn.style.display !== "none") {
     const pressed = ccBtn.getAttribute("aria-pressed") === "true";
     subtitles.push({
       id: "ytcap-toggle",
-      label: isTR ? (pressed ? "Altyazı (Açık)" : "Altyazı (Kapalı)") : pressed ? "Captions (On)" : "Captions (Off)",
+      label: pressed ? "Captions (On)" : "Captions (Off)",
       active: pressed,
     });
   }

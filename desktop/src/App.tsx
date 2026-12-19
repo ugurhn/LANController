@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
+import {
+  DESKTOP_LANG_STORAGE_KEY,
+  getActiveDesktopLocale,
+  getDesktopDict,
+  SUPPORTED_LOCALES,
+  type Locale,
+} from "./i18n";
 
 type TabId = "overview" | "devices" | "diagnostics" | "settings";
-type Lang = "tr" | "en";
 
 interface DevicePerms {
   input: boolean;
@@ -93,135 +99,21 @@ async function ipc<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   return t.invoke<T>(cmd, args);
 }
 
-const I18N = {
-  tr: {
-    tabOverview: "Bağlantı",
-    tabDevices: "Cihazlar",
-    tabDiagnostics: "Performans",
-    tabSettings: "Ayarlar",
-    pairTitle: "Mobil Eşleştirme",
-    pairHint: "Telefon kamerasıyla QR kodu okutun veya 6 haneli PIN'i girin.",
-    copyUrl: "URL Kopyala",
-    rotatePin: "PIN Yenile",
-    copied: "Panoya kopyalandı.",
-    tunnelTitle: "Uzak Erişim (Cloudflare)",
-    tunnelStart: "Tüneli Başlat",
-    tunnelStop: "Tüneli Durdur",
-    tunnelCopy: "Tünel URL Kopyala",
-    extTitle: "Tarayıcı Eklentisi",
-    extConnected: "Opera GX / Tarayıcı Eklentisi Bağlı",
-    extDisconnected: "Eklenti bağlı değil (İsteğe bağlı)",
-    copyExtPath: "Eklenti Yolunu Kopyala",
-    openExtPage: "Uzantılar Sayfasını Aç",
-    micTitle: "PC Mikrofon Aktarımı",
-    micOn: "Açık (Kapatmak için tıkla)",
-    micOff: "Kapalı (Yalnızca PC kontrolü)",
-    pendingTitle: "Onay Bekleyen Cihazlar",
-    approvedTitle: "Kayıtlı Cihazlar",
-    clearAll: "Tümünü Temizle",
-    noDevices: "Henüz kayıtlı cihaz yok.",
-    allow: "İzin Ver",
-    deny: "Reddet",
-    kick: "Bağlantıyı Kes",
-    block: "Engelle",
-    unblock: "Engeli Kaldır",
-    remove: "Sil",
-    permInput: "Giriş",
-    permScreen: "Ekran",
-    permAudio: "Ses",
-    online: "Çevrimiçi",
-    offline: "Çevrimdışı",
-    initializing: "Yerel kontrol hizmeti başlatılıyor...",
-    bitrate: "Bit Hızı",
-    resolution: "Çözünürlük",
-    frameSize: "Kare Boyutu",
-    format: "Biçim",
-    screenDiagTitle: "Ekran Akışı Teşhisi",
-    audioDiagTitle: "Ses Yakalama Teşhisi",
-    backend: "Yakalama",
-    encoder: "Kodlayıcı",
-    skipped: "Atlanan Kare",
-    viewers: "İzleyici",
-    sampleRate: "Örnekleme",
-    listeners: "Dinleyici",
-    dropped: "Düşen Paket",
-    peak: "Tepe Seviye",
-    settingsTitle: "Uygulama Ayarları",
-    optStartup: "Windows açılışında başlat",
-    optShowDash: "Açılışta bu paneli göster",
-    optApproval: "Yeni cihazlar için PC onayı iste",
-    optLang: "Arayüz Dili",
-    hideTray: "Sistem Tepsisine Küçült",
-  },
-  en: {
-    tabOverview: "Pairing",
-    tabDevices: "Devices",
-    tabDiagnostics: "Diagnostics",
-    tabSettings: "Settings",
-    pairTitle: "Mobile Pairing",
-    pairHint: "Scan the QR code with your phone camera or enter the 6-digit PIN.",
-    copyUrl: "Copy URL",
-    rotatePin: "Rotate PIN",
-    copied: "Copied to clipboard.",
-    tunnelTitle: "Remote Access (Cloudflare)",
-    tunnelStart: "Start Tunnel",
-    tunnelStop: "Stop Tunnel",
-    tunnelCopy: "Copy Tunnel URL",
-    extTitle: "Browser Extension",
-    extConnected: "Browser Extension Connected",
-    extDisconnected: "Extension not connected (Optional)",
-    copyExtPath: "Copy Extension Path",
-    openExtPage: "Open Extensions Page",
-    micTitle: "PC Microphone Relay",
-    micOn: "Enabled (Click to disable)",
-    micOff: "Disabled (PC-controlled only)",
-    pendingTitle: "Pending Approvals",
-    approvedTitle: "Registered Devices",
-    clearAll: "Clear All",
-    noDevices: "No registered devices yet.",
-    allow: "Allow",
-    deny: "Deny",
-    kick: "Disconnect",
-    block: "Block",
-    unblock: "Unblock",
-    remove: "Remove",
-    permInput: "Input",
-    permScreen: "Screen",
-    permAudio: "Audio",
-    online: "Online",
-    offline: "Offline",
-    initializing: "Initializing local control service...",
-    bitrate: "Bitrate",
-    resolution: "Resolution",
-    frameSize: "Frame Size",
-    format: "Format",
-    screenDiagTitle: "Screen Stream Telemetry",
-    audioDiagTitle: "Audio Capture Telemetry",
-    backend: "Capture",
-    encoder: "Encoder",
-    skipped: "Skipped Idle",
-    viewers: "Viewers",
-    sampleRate: "Sample Rate",
-    listeners: "Listeners",
-    dropped: "Dropped",
-    peak: "Peak Level",
-    settingsTitle: "Application Preferences",
-    optStartup: "Launch on Windows startup",
-    optShowDash: "Show this dashboard on startup",
-    optApproval: "Require PC approval for new devices",
-    optLang: "Interface Language",
-    hideTray: "Minimize to Tray",
-  },
-} as const;
-
 export function App() {
   const [tab, setTab] = useState<TabId>("overview");
-  const [lang, setLang] = useState<Lang>(() =>
-    typeof navigator !== "undefined" && navigator.language.toLowerCase().startsWith("tr") ? "tr" : "en",
-  );
+  const [lang, setLang] = useState<Locale>(() => getActiveDesktopLocale());
   const [state, setState] = useState<DashboardState | null>(null);
   const [notice, setNotice] = useState("");
-  const t = I18N[lang];
+  const t = getDesktopDict(lang);
+
+  const selectLang = (next: Locale) => {
+    setLang(next);
+    try {
+      localStorage.setItem(DESKTOP_LANG_STORAGE_KEY, next);
+    } catch {
+      // Ignore storage access errors
+    }
+  };
 
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);
@@ -656,20 +548,17 @@ export function App() {
             <div className="setting-row">
               <span>{t.optLang}</span>
               <div className="row">
-                <button
-                  type="button"
-                  className={`btn ${lang === "tr" ? "primary" : ""}`}
-                  onClick={() => setLang("tr")}
-                >
-                  TR
-                </button>
-                <button
-                  type="button"
-                  className={`btn ${lang === "en" ? "primary" : ""}`}
-                  onClick={() => setLang("en")}
-                >
-                  EN
-                </button>
+                {SUPPORTED_LOCALES.map((code) => (
+                  <button
+                    key={code}
+                    type="button"
+                    aria-pressed={lang === code}
+                    className={`btn ${lang === code ? "primary" : ""}`}
+                    onClick={() => selectLang(code)}
+                  >
+                    {code.toUpperCase()}
+                  </button>
+                ))}
               </div>
             </div>
           </section>
