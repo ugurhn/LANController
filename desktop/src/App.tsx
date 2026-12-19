@@ -131,6 +131,11 @@ const I18N = {
     permAudio: "Ses",
     online: "Çevrimiçi",
     offline: "Çevrimdışı",
+    initializing: "Yerel kontrol hizmeti başlatılıyor...",
+    bitrate: "Bit Hızı",
+    resolution: "Çözünürlük",
+    frameSize: "Kare Boyutu",
+    format: "Biçim",
     screenDiagTitle: "Ekran Akışı Teşhisi",
     audioDiagTitle: "Ses Yakalama Teşhisi",
     backend: "Yakalama",
@@ -185,6 +190,11 @@ const I18N = {
     permAudio: "Audio",
     online: "Online",
     offline: "Offline",
+    initializing: "Initializing local control service...",
+    bitrate: "Bitrate",
+    resolution: "Resolution",
+    frameSize: "Frame Size",
+    format: "Format",
     screenDiagTitle: "Screen Stream Telemetry",
     audioDiagTitle: "Audio Capture Telemetry",
     backend: "Capture",
@@ -260,10 +270,10 @@ export function App() {
               <polygon points="2,1 11,6 2,11" />
             </svg>
           </div>
-          <span>LANController v2</span>
+          <span>LANController</span>
           {state && (
             <span className="status-pill">
-              <span className={`dot ${state.liveClients > 0 ? "ok" : ""}`} />
+              <span className={`dot ${state.liveClients > 0 ? "ok" : ""}`} aria-hidden="true" />
               {state.liveClients}
             </span>
           )}
@@ -280,6 +290,7 @@ export function App() {
             <button
               key={key}
               type="button"
+              aria-current={tab === key ? "page" : undefined}
               className={`tab-btn ${tab === key ? "active" : ""}`}
               onClick={() => setTab(key)}
             >
@@ -292,13 +303,13 @@ export function App() {
       <main className="content">
         {!state ? (
           <div className="card">
-            <h2>LANController v2</h2>
-            <p className="muted">Initializing local control service...</p>
+            <h1>LANController</h1>
+            <p className="muted">{t.initializing}</p>
           </div>
         ) : tab === "overview" ? (
           <>
           {state.pendingRequests.length > 0 && (
-            <section className="card" style={{ borderColor: "#e11d48" }}>
+            <section className="card card-pending">
               <h2>{t.pendingTitle}</h2>
               {state.pendingRequests.map((req) => (
                 <div key={req.requestId} className="device-row">
@@ -374,7 +385,7 @@ export function App() {
                 </span>
               </div>
               {state.tunnelUrl && <div className="url-line">{state.tunnelUrl}</div>}
-              {state.tunnelError && <p className="muted" style={{ color: "#fda4af" }}>{state.tunnelError}</p>}
+              {state.tunnelError && <p className="error-text">{state.tunnelError}</p>}
               <div className="row">
                 <button
                   type="button"
@@ -390,12 +401,12 @@ export function App() {
                 )}
               </div>
 
-              <hr style={{ width: "100%", border: 0, borderTop: "1px solid var(--border)", margin: "4px 0" }} />
+              <hr className="divider" />
 
               <div className="row between">
                 <h3>{t.extTitle}</h3>
                 <span className="status-pill">
-                  <span className={`dot ${state.extensionConnected ? "ok" : ""}`} />
+                  <span className={`dot ${state.extensionConnected ? "ok" : ""}`} aria-hidden="true" />
                   {state.extensionConnected ? t.extConnected : t.extDisconnected}
                 </span>
               </div>
@@ -408,7 +419,7 @@ export function App() {
                 </button>
               </div>
 
-              <hr style={{ width: "100%", border: 0, borderTop: "1px solid var(--border)", margin: "4px 0" }} />
+              <hr className="divider" />
 
               <div className="row between">
                 <h3>{t.micTitle}</h3>
@@ -472,7 +483,7 @@ export function App() {
                 state.approvedDevices.map((dev) => (
                   <div key={dev.deviceId} className="device-row">
                     <div>
-                      <span className={`dot ${dev.online ? "ok" : ""}`} style={{ display: "inline-block", marginRight: 8 }} />
+                      <span className={`dot dot-inline ${dev.online ? "ok" : ""}`} aria-hidden="true" />
                       <strong>{dev.name}</strong>{" "}
                       <span className="muted">
                         · {dev.online ? t.online : t.offline} · {dev.via} ({dev.ip})
@@ -483,6 +494,7 @@ export function App() {
                         <button
                           key={perm}
                           type="button"
+                          aria-pressed={dev.permissions[perm]}
                           className={`btn ${dev.permissions[perm] ? "ok" : ""}`}
                           onClick={() =>
                             void ipc("update_device", {
@@ -540,7 +552,7 @@ export function App() {
                   <div className="metric-value">{state.diagnostics.screen.fps.toFixed(1)}</div>
                 </div>
                 <div className="metric">
-                  <div className="metric-label">Bitrate</div>
+                  <div className="metric-label">{t.bitrate}</div>
                   <div className="metric-value">{(state.diagnostics.screen.bitrateKbps / 1000).toFixed(2)} Mbps</div>
                 </div>
                 <div className="metric">
@@ -548,7 +560,7 @@ export function App() {
                   <div className="metric-value">{state.diagnostics.screen.encodeMs.toFixed(1)} ms</div>
                 </div>
                 <div className="metric">
-                  <div className="metric-label">Resolution</div>
+                  <div className="metric-label">{t.resolution}</div>
                   <div className="metric-value">
                     {state.diagnostics.screen.lastWidth > 0
                       ? `${state.diagnostics.screen.lastWidth}×${state.diagnostics.screen.lastHeight}`
@@ -556,7 +568,7 @@ export function App() {
                   </div>
                 </div>
                 <div className="metric">
-                  <div className="metric-label">Frame Size</div>
+                  <div className="metric-label">{t.frameSize}</div>
                   <div className="metric-value">{state.diagnostics.screen.frameKb.toFixed(1)} KB</div>
                 </div>
                 <div className="metric">
@@ -581,7 +593,7 @@ export function App() {
                   <div className="metric-value">{state.diagnostics.audio.sampleRate} Hz</div>
                 </div>
                 <div className="metric">
-                  <div className="metric-label">Format</div>
+                  <div className="metric-label">{t.format}</div>
                   <div className="metric-value">{state.diagnostics.audio.format}</div>
                 </div>
                 <div className="metric">
@@ -593,7 +605,7 @@ export function App() {
                   <div className="metric-value">{state.diagnostics.audio.droppedFrames}</div>
                 </div>
               </div>
-              <div className="row between" style={{ marginTop: 4 }}>
+              <div className="row between meter-header">
                 <span className="muted">{t.peak}</span>
                 <span className="muted">{state.diagnostics.audio.peakDb.toFixed(1)} dBFS</span>
               </div>
@@ -607,27 +619,39 @@ export function App() {
             <h2>{t.settingsTitle}</h2>
             <div className="setting-row">
               <span>{t.optStartup}</span>
-              <input
-                type="checkbox"
-                checked={state.autostartEnabled}
-                onChange={(e) => void toggleSetting("autostart", e.target.checked)}
-              />
+              <label className="switch">
+                <input
+                  type="checkbox"
+                  aria-label={t.optStartup}
+                  checked={state.autostartEnabled}
+                  onChange={(e) => void toggleSetting("autostart", e.target.checked)}
+                />
+                <span className="switch-track" aria-hidden="true" />
+              </label>
             </div>
             <div className="setting-row">
               <span>{t.optShowDash}</span>
-              <input
-                type="checkbox"
-                checked={state.showDashboardOnStartup}
-                onChange={(e) => void toggleSetting("showDashboardOnStartup", e.target.checked)}
-              />
+              <label className="switch">
+                <input
+                  type="checkbox"
+                  aria-label={t.optShowDash}
+                  checked={state.showDashboardOnStartup}
+                  onChange={(e) => void toggleSetting("showDashboardOnStartup", e.target.checked)}
+                />
+                <span className="switch-track" aria-hidden="true" />
+              </label>
             </div>
             <div className="setting-row">
               <span>{t.optApproval}</span>
-              <input
-                type="checkbox"
-                checked={state.requireDeviceApproval}
-                onChange={(e) => void toggleSetting("requireDeviceApproval", e.target.checked)}
-              />
+              <label className="switch">
+                <input
+                  type="checkbox"
+                  aria-label={t.optApproval}
+                  checked={state.requireDeviceApproval}
+                  onChange={(e) => void toggleSetting("requireDeviceApproval", e.target.checked)}
+                />
+                <span className="switch-track" aria-hidden="true" />
+              </label>
             </div>
             <div className="setting-row">
               <span>{t.optLang}</span>
@@ -653,12 +677,13 @@ export function App() {
       </main>
 
       <footer className="footer">
-        <label className="check">
+        <label className="check switch">
           <input
             type="checkbox"
             checked={state?.showDashboardOnStartup ?? true}
             onChange={(e) => void toggleSetting("showDashboardOnStartup", e.target.checked)}
           />
+          <span className="switch-track" aria-hidden="true" />
           <span>{t.optShowDash}</span>
         </label>
         <div className="row">

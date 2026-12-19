@@ -56,24 +56,27 @@ export function TabsView({
   return (
     <div className="flex flex-col gap-4">
       {showOperaTabs && (
-        <div className="rounded-3xl bg-[#0C0C0D] border border-white/10 p-3 flex flex-col gap-3">
+        <section className="lc-card p-3.5 flex flex-col gap-3">
           <div className="flex items-center justify-between gap-2">
             <button
               type="button"
               onClick={() => send("system:focus_opera")}
-              className="min-h-[44px] px-2 rounded-xl flex items-center gap-2 text-sm font-semibold text-slate-100 flex-1 min-w-0 text-left active:bg-[#181818]"
+              className="min-h-[44px] px-2 rounded-xl flex items-center gap-2 text-sm font-semibold text-slate-100 flex-1 min-w-0 text-left active:bg-[#161618]"
             >
-              <Browsers size={18} className="text-[#E11D48] shrink-0" />
+              <Browsers size={18} className="text-[#E11D48] shrink-0" aria-hidden="true" />
               <span className="truncate">{t.operaSectionTitle}</span>
-              <span className="text-xs text-slate-400 tabular-mono shrink-0">({tabs.length})</span>
+              <span className="px-2 py-0.5 rounded-full bg-[#161618] border border-white/10 text-[11px] text-slate-300 tabular-mono shrink-0">
+                {tabs.length}
+              </span>
             </button>
             <button
               type="button"
+              aria-expanded={!operaCollapsed}
               aria-label={operaCollapsed ? t.expandList : t.collapseList}
               onClick={() => setOperaCollapsed((c) => !c)}
-              className="min-w-[44px] min-h-[44px] rounded-xl bg-[#181818] text-slate-300 flex items-center justify-center shrink-0"
+              className="min-w-[44px] min-h-[44px] rounded-xl lc-surface text-slate-200 flex items-center justify-center shrink-0 active:bg-[#222226]"
             >
-              {operaCollapsed ? <CaretRight size={16} /> : <CaretDown size={16} />}
+              {operaCollapsed ? <CaretRight size={16} aria-hidden="true" /> : <CaretDown size={16} aria-hidden="true" />}
             </button>
           </div>
 
@@ -82,134 +85,174 @@ export function TabsView({
               <div className="flex gap-2">
                 <input
                   value={urlInput}
+                  aria-label={t.urlPlaceholder}
                   onChange={(e) => setUrlInput(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") openUrl();
                   }}
                   placeholder={t.urlPlaceholder}
-                  className="flex-1 min-h-[44px] px-3 rounded-xl bg-[#181818] border border-white/5 text-sm"
+                  className="flex-1 min-h-[44px] px-3.5 rounded-xl bg-[#161618] border border-white/10 focus:border-[#E11D48] text-sm text-slate-50 placeholder:text-slate-500"
                 />
                 <button
                   type="button"
                   aria-label={t.openNewTab}
+                  disabled={!urlInput.trim()}
                   onClick={openUrl}
-                  className="min-w-[44px] min-h-[44px] rounded-xl bg-[#E11D48] text-white flex items-center justify-center"
+                  className="min-w-[44px] min-h-[44px] rounded-xl bg-[#E11D48] hover:bg-[#be123c] active:bg-[#9f1239] disabled:opacity-45 text-white flex items-center justify-center shrink-0"
                 >
-                  <Plus size={20} />
+                  <Plus size={20} aria-hidden="true" />
                 </button>
               </div>
 
               <button
                 type="button"
+                aria-pressed={guardOn}
                 onClick={toggleGuard}
-                className={`min-h-[42px] px-3 rounded-xl flex items-center justify-between text-xs font-medium border ${
+                className={`min-h-[44px] px-3.5 rounded-xl flex items-center justify-between text-xs font-medium border ${
                   guardOn
-                    ? "bg-rose-950/50 border-[#E11D48] text-rose-200"
-                    : "bg-[#181818] border-white/5 text-slate-300"
+                    ? "bg-rose-950/45 border-[#E11D48]/60 text-rose-100"
+                    : "bg-[#161618] border-white/10 text-slate-200 active:bg-[#222226]"
                 }`}
               >
                 <span className="flex items-center gap-2">
-                  <ShieldCheck size={16} /> {t.popupGuard}
+                  <ShieldCheck size={16} aria-hidden="true" /> {t.popupGuard}
                 </span>
-                <span>{guardOn ? t.on : t.off}</span>
+                <span
+                  className={`px-2 py-0.5 rounded-md text-[10px] font-semibold tabular-mono ${
+                    guardOn ? "bg-[#E11D48] text-white" : "bg-black/40 text-slate-400"
+                  }`}
+                >
+                  {guardOn ? t.on : t.off}
+                </span>
               </button>
 
               {popupCount > 0 && (
                 <button
                   type="button"
                   onClick={() => send("tabs:close_popup")}
-                  className="min-h-[42px] rounded-xl bg-[#181818] border border-rose-500/40 text-rose-300 text-xs"
+                  className="min-h-[44px] rounded-xl bg-rose-950/35 border border-rose-500/40 text-rose-200 text-xs font-medium active:bg-rose-950/55"
                 >
                   {t.closeLastPopup} ({popupCount})
                 </button>
               )}
 
-              <div className="flex flex-col gap-2">
-                {tabs.map((tab) => (
-                  <div
-                    key={tab.id}
-                    className={`rounded-2xl p-2.5 border flex items-center gap-2 ${
-                      tab.active ? "bg-[#181818] border-[#E11D48]/60" : "bg-black/50 border-white/5"
-                    }`}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => send("tabs:switch", { tabId: tab.id })}
-                      className="flex-1 min-h-[44px] text-left min-w-0"
-                    >
-                      <div className="text-sm font-medium text-slate-100 truncate">{tab.title}</div>
-                      <div className="text-xs text-slate-400 truncate">{tab.url}</div>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={t.tabMute}
-                      onClick={() => send("tabs:mute", { tabId: tab.id })}
-                      className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center shrink-0 ${
-                        tab.audible ? "text-rose-400 bg-rose-950/40" : "text-slate-400 bg-[#181818]"
+              {tabs.length === 0 ? (
+                <div className="rounded-2xl bg-black/40 border border-dashed border-white/10 px-4 py-6 text-center text-xs text-slate-400">
+                  {t.noTabsYet}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {tabs.map((tab) => (
+                    <div
+                      key={tab.id}
+                      className={`rounded-2xl p-2.5 border flex items-center gap-2 ${
+                        tab.active
+                          ? "bg-[#161618] border-[#E11D48]/55 border-l-2 border-l-[#E11D48]"
+                          : "bg-black/45 border-white/8"
                       }`}
                     >
-                      {tab.muted ? <SpeakerSlash size={18} /> : <SpeakerHigh size={18} />}
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={t.tabClose}
-                      onClick={() => send("tabs:close", { tabId: tab.id })}
-                      className="min-w-[44px] min-h-[44px] rounded-xl bg-[#181818] text-slate-300 flex items-center justify-center shrink-0"
-                    >
-                      <X size={18} />
-                    </button>
-                  </div>
-                ))}
-              </div>
+                      <button
+                        type="button"
+                        onClick={() => send("tabs:switch", { tabId: tab.id })}
+                        className="flex-1 min-h-[44px] px-1 text-left min-w-0"
+                      >
+                        <div className="text-sm font-medium text-slate-100 truncate">{tab.title}</div>
+                        <div className="text-xs text-slate-400 truncate">{tab.url}</div>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={t.tabMute}
+                        aria-pressed={tab.muted}
+                        onClick={() => send("tabs:mute", { tabId: tab.id })}
+                        className={`min-w-[44px] min-h-[44px] rounded-xl flex items-center justify-center shrink-0 border ${
+                          tab.audible
+                            ? "text-rose-300 bg-rose-950/45 border-rose-500/40"
+                            : "text-slate-300 bg-[#161618] border-white/10 active:bg-[#222226]"
+                        }`}
+                      >
+                        {tab.muted ? (
+                          <SpeakerSlash size={18} aria-hidden="true" />
+                        ) : (
+                          <SpeakerHigh size={18} aria-hidden="true" />
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={t.tabClose}
+                        onClick={() => send("tabs:close", { tabId: tab.id })}
+                        className="min-w-[44px] min-h-[44px] rounded-xl lc-surface text-slate-200 flex items-center justify-center shrink-0 active:bg-[#222226]"
+                      >
+                        <X size={18} aria-hidden="true" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           )}
-        </div>
+        </section>
       )}
 
       {showDesktopWindows && (
-        <div className="rounded-3xl bg-[#0C0C0D] border border-white/10 p-3 flex flex-col gap-3">
+        <section className="lc-card p-3.5 flex flex-col gap-3">
           <div className="flex items-center justify-between gap-2">
             <div className="min-h-[44px] px-2 flex items-center gap-2 text-sm font-semibold text-slate-100 flex-1 min-w-0">
-              <Desktop size={18} className="text-slate-300 shrink-0" />
+              <Desktop size={18} className="text-slate-300 shrink-0" aria-hidden="true" />
               <span className="truncate">{t.desktopSectionTitle}</span>
-              <span className="text-xs text-slate-400 tabular-mono shrink-0">({windows.length})</span>
+              <span className="px-2 py-0.5 rounded-full bg-[#161618] border border-white/10 text-[11px] text-slate-300 tabular-mono shrink-0">
+                {windows.length}
+              </span>
             </div>
             <button
               type="button"
               aria-label={t.refreshWindows}
               onClick={() => send("system:windows_list")}
-              className="min-w-[44px] min-h-[44px] rounded-xl bg-[#181818] text-slate-300 flex items-center justify-center shrink-0"
+              className="min-w-[44px] min-h-[44px] rounded-xl lc-surface text-slate-200 flex items-center justify-center shrink-0 active:bg-[#222226]"
             >
-              <ArrowsClockwise size={16} />
+              <ArrowsClockwise size={16} aria-hidden="true" />
             </button>
             <button
               type="button"
+              aria-expanded={!desktopCollapsed}
               aria-label={desktopCollapsed ? t.expandList : t.collapseList}
               onClick={() => setDesktopCollapsed((c) => !c)}
-              className="min-w-[44px] min-h-[44px] rounded-xl bg-[#181818] text-slate-300 flex items-center justify-center shrink-0"
+              className="min-w-[44px] min-h-[44px] rounded-xl lc-surface text-slate-200 flex items-center justify-center shrink-0 active:bg-[#222226]"
             >
-              {desktopCollapsed ? <CaretRight size={16} /> : <CaretDown size={16} />}
+              {desktopCollapsed ? (
+                <CaretRight size={16} aria-hidden="true" />
+              ) : (
+                <CaretDown size={16} aria-hidden="true" />
+              )}
             </button>
           </div>
 
-          {!desktopCollapsed && (
-            <div className="flex flex-col gap-2">
-              {windows.map((w) => (
-                <button
-                  key={w.hwnd}
-                  type="button"
-                  onClick={() => send("system:window_focus", { hwnd: w.hwnd })}
-                  className={`min-h-[44px] px-3 rounded-xl border text-left flex items-center justify-between gap-2 ${
-                    w.active ? "bg-[#181818] border-[#E11D48]/60 text-slate-50" : "bg-black/50 border-white/5 text-slate-300"
-                  }`}
-                >
-                  <span className="text-xs truncate flex-1">{w.title}</span>
-                  {w.process && <span className="text-[11px] text-slate-500 shrink-0">{w.process}</span>}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+          {!desktopCollapsed &&
+            (windows.length === 0 ? (
+              <div className="rounded-2xl bg-black/40 border border-dashed border-white/10 px-4 py-6 text-center text-xs text-slate-400">
+                {t.noWindowsYet}
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {windows.map((w) => (
+                  <button
+                    key={w.hwnd}
+                    type="button"
+                    onClick={() => send("system:window_focus", { hwnd: w.hwnd })}
+                    className={`min-h-[46px] px-3.5 rounded-xl border text-left flex items-center justify-between gap-2.5 ${
+                      w.active
+                        ? "bg-[#161618] border-[#E11D48]/55 border-l-2 border-l-[#E11D48] text-slate-50"
+                        : "bg-black/45 border-white/8 text-slate-200 active:bg-[#161618]"
+                    }`}
+                  >
+                    <span className="text-xs font-medium truncate flex-1">{w.title}</span>
+                    {w.process && (
+                      <span className="text-[11px] text-slate-400 shrink-0">{w.process}</span>
+                    )}
+                  </button>
+                ))}
+              </div>
+            ))}
+        </section>
       )}
     </div>
   );

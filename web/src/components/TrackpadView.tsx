@@ -82,15 +82,15 @@ export function TrackpadView({
   };
 
   return (
-    <div className="flex flex-col gap-3">
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+    <div className="flex flex-col gap-3.5">
+      <div className="flex items-center gap-2 overflow-x-auto lc-scroll-hidden pb-0.5">
         <button
           type="button"
           aria-label={t.refreshWindows}
           onClick={() => send("system:windows_list")}
-          className="min-w-[40px] min-h-[40px] rounded-xl bg-[#181818] text-slate-300 flex items-center justify-center shrink-0"
+          className="min-w-[44px] min-h-[44px] rounded-xl lc-surface text-slate-200 flex items-center justify-center shrink-0 active:bg-[#222226]"
         >
-          <ArrowsClockwise size={16} />
+          <ArrowsClockwise size={17} aria-hidden="true" />
         </button>
         {windows.slice(0, 8).map((w) => {
           const isSelected = targetHwnd === w.hwnd || (!targetHwnd && w.active);
@@ -98,17 +98,19 @@ export function TrackpadView({
             <button
               key={w.hwnd}
               type="button"
+              aria-pressed={isSelected}
               onClick={() => {
                 setTargetHwnd(w.hwnd);
                 send("system:window_focus", { hwnd: w.hwnd });
               }}
-              className={`min-h-[40px] px-3 rounded-xl text-xs max-w-[160px] truncate shrink-0 border ${
+              className={`min-h-[44px] px-3.5 rounded-xl text-xs max-w-[168px] truncate shrink-0 border flex items-center gap-2 ${
                 isSelected
-                  ? "bg-[#E11D48] border-[#E11D48] text-white font-medium"
-                  : "bg-[#0C0C0D] border-white/10 text-slate-300"
+                  ? "bg-[#E11D48] border-[#E11D48] text-white font-semibold"
+                  : "bg-[#0C0C0E] border-white/10 text-slate-200 active:bg-[#161618]"
               }`}
             >
-              {w.process || w.title}
+              {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-white shrink-0" aria-hidden="true" />}
+              <span className="truncate">{w.process || w.title}</span>
             </button>
           );
         })}
@@ -151,125 +153,165 @@ export function TrackpadView({
           pointers.current.delete(e.pointerId);
           if (pointers.current.size === 0) hadMultiTouch.current = false;
         }}
-        className="h-44 rounded-3xl bg-[#0C0C0D] border border-white/10 touch-none flex flex-col items-center justify-center gap-1 text-xs text-slate-500"
+        className={`h-48 rounded-3xl lc-trackpad-surface border touch-none flex flex-col items-center justify-center gap-1.5 px-4 text-center ${
+          sniper ? "border-[#E11D48]/65 shadow-[inset_0_0_32px_rgba(225,29,72,0.12)]" : "border-white/10"
+        }`}
       >
-        <span className="font-medium text-slate-400">
+        <span className={`text-xs font-semibold tracking-wider ${sniper ? "text-rose-300" : "text-slate-300"}`}>
           TRACKPAD ({sniper ? t.trackpadPrecision : t.trackpadNormal})
         </span>
-        <span className="text-[11px] text-slate-600">{t.trackpadHint}</span>
+        <span className="text-[11px] text-slate-400">{t.trackpadHint}</span>
+        {dragLock && (
+          <span className="mt-1 px-2.5 py-0.5 rounded-full bg-[#E11D48]/20 border border-[#E11D48]/50 text-[10px] font-semibold text-rose-200 uppercase tracking-wider">
+            {t.drag}
+          </span>
+        )}
       </div>
 
       <div className="grid grid-cols-4 gap-2">
         <button
           type="button"
           onClick={() => send("input:mouse_click", { button: "left" })}
-          className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs font-medium"
+          className="min-h-[44px] rounded-xl lc-card text-xs font-medium text-slate-200 active:bg-[#161618]"
         >
           {t.leftClick}
         </button>
         <button
           type="button"
           onClick={() => send("input:mouse_click", { button: "right" })}
-          className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs font-medium"
+          className="min-h-[44px] rounded-xl lc-card text-xs font-medium text-slate-200 active:bg-[#161618]"
         >
           {t.rightClick}
         </button>
         <button
           type="button"
+          aria-pressed={sniper}
           onClick={() => setSniper((v) => !v)}
-          className={`min-h-[44px] rounded-xl flex items-center justify-center gap-1 text-xs font-medium ${
-            sniper ? "bg-[#E11D48] text-white" : "bg-[#0C0C0D] border border-white/10"
+          className={`min-h-[44px] rounded-xl flex items-center justify-center gap-1.5 text-xs font-medium border ${
+            sniper
+              ? "bg-[#E11D48] border-[#E11D48] text-white"
+              : "bg-[#0C0C0E] border-white/10 text-slate-200 active:bg-[#161618]"
           }`}
         >
-          <Crosshair size={16} /> {t.sniper}
+          <Crosshair size={16} aria-hidden="true" /> {t.sniper}
         </button>
         <button
           type="button"
           onClick={openLoupe}
-          className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 flex items-center justify-center gap-1 text-xs font-medium"
+          className="min-h-[44px] rounded-xl lc-card flex items-center justify-center gap-1.5 text-xs font-medium text-slate-200 active:bg-[#161618]"
         >
-          <MagnifyingGlassPlus size={16} /> {t.loupe}
+          <MagnifyingGlassPlus size={16} aria-hidden="true" /> {t.loupe}
         </button>
       </div>
 
       <LiveKeyboardInput send={send} locale={locale} showQuickKeys={false} />
 
-      <div className="rounded-2xl bg-[#0C0C0D] border border-white/10 p-3 flex flex-col gap-2">
+      <section className="lc-card p-3.5 flex flex-col gap-2.5">
+        <div className="flex items-center justify-between">
+          <span className="text-[11px] uppercase tracking-wider font-medium text-slate-400">
+            {t.promptTitle}
+          </span>
+          {text.length > 0 && (
+            <span className="text-[11px] text-slate-400 tabular-mono">{text.length}</span>
+          )}
+        </div>
         <textarea
           rows={3}
+          aria-label={t.promptTitle}
           value={text}
           onChange={(e) => setText(e.target.value)}
           placeholder={t.promptPlaceholder}
-          className="w-full p-2.5 rounded-xl bg-[#181818] border border-white/5 text-sm text-slate-50 resize-none"
+          className="w-full p-3 rounded-xl bg-[#161618] border border-white/10 focus:border-[#E11D48] text-sm text-slate-50 placeholder:text-slate-500 resize-none"
         />
         <div className="grid grid-cols-3 gap-2">
           <button
             type="button"
             onClick={() => send("clipboard:pull")}
-            className="min-h-[44px] rounded-xl bg-[#181818] text-xs flex items-center justify-center gap-1"
+            className="min-h-[44px] rounded-xl lc-surface text-xs font-medium text-slate-200 flex items-center justify-center gap-1.5 active:bg-[#222226]"
           >
-            <ClipboardText size={15} /> {t.pullClipboard}
+            <ClipboardText size={15} aria-hidden="true" /> {t.pullClipboard}
           </button>
           <button
             type="button"
+            disabled={!text}
             onClick={() => dispatchPrompt(false)}
-            className="min-h-[44px] rounded-xl bg-[#181818] text-xs font-medium"
+            className="min-h-[44px] rounded-xl lc-surface text-xs font-medium text-slate-200 disabled:opacity-45 active:bg-[#222226]"
           >
             {t.paste}
           </button>
           <button
             type="button"
             aria-label={t.sendPromptAria}
+            disabled={!text}
             onClick={() => dispatchPrompt(true)}
-            className="min-h-[44px] rounded-xl bg-[#E11D48] text-white text-xs font-semibold flex items-center justify-center gap-1"
+            className="min-h-[44px] rounded-xl bg-[#E11D48] hover:bg-[#be123c] active:bg-[#9f1239] disabled:opacity-45 text-white text-xs font-semibold flex items-center justify-center gap-1.5"
           >
-            <PaperPlaneRight size={16} weight="fill" /> {t.sendPrompt}
+            <PaperPlaneRight size={16} weight="fill" aria-hidden="true" /> {t.sendPrompt}
           </button>
         </div>
-      </div>
+      </section>
 
-      <div className="grid grid-cols-6 gap-1.5">
-        <button type="button" onClick={() => send("input:hotkey", { keys: ["ctrl", "a"] })} className="min-h-[40px] rounded-lg bg-[#0C0C0D] border border-white/10 text-[11px]">Ctrl+A</button>
-        <button type="button" onClick={() => send("input:hotkey", { keys: ["ctrl", "c"] })} className="min-h-[40px] rounded-lg bg-[#0C0C0D] border border-white/10 text-[11px]">{t.copy}</button>
-        <button type="button" onClick={() => send("input:hotkey", { keys: ["ctrl", "v"] })} className="min-h-[40px] rounded-lg bg-[#0C0C0D] border border-white/10 text-[11px]">{t.paste}</button>
-        <button type="button" onClick={() => send("input:hotkey", { keys: ["ctrl", "z"] })} className="min-h-[40px] rounded-lg bg-[#0C0C0D] border border-white/10 text-[11px]">{t.undo}</button>
-        <button type="button" onClick={() => send("input:hotkey", { keys: ["win", "d"] })} className="min-h-[40px] rounded-lg bg-[#0C0C0D] border border-white/10 text-[11px]">{t.desktop}</button>
-        <button type="button" aria-label={t.closeAdTab} onClick={() => send("tabs:close_popup")} className="min-h-[40px] rounded-lg bg-[#181818] text-[11px] flex items-center justify-center">
-          <Trash size={14} />
-        </button>
-      </div>
+      <section className="lc-card p-3.5 flex flex-col gap-2.5">
+        <span className="text-[11px] uppercase tracking-wider font-medium text-slate-400">
+          {t.shortcutsTitle}
+        </span>
 
-      <div className="grid grid-cols-5 gap-1.5">
-        <button type="button" onClick={() => send("input:hotkey", { keys: ["left"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 flex items-center justify-center"><ArrowLeft size={16} /></button>
-        <button type="button" onClick={() => send("input:hotkey", { keys: ["down"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 flex items-center justify-center"><ArrowDown size={16} /></button>
-        <button type="button" onClick={() => send("input:hotkey", { keys: ["up"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 flex items-center justify-center"><ArrowUp size={16} /></button>
-        <button type="button" onClick={() => send("input:hotkey", { keys: ["right"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 flex items-center justify-center"><ArrowRight size={16} /></button>
-        <button
-          type="button"
-          onClick={() => {
-            const next = !dragLock;
-            setDragLock(next);
-            send(next ? "input:mouse_down" : "input:mouse_up", { button: "left" });
-          }}
-          className={`min-h-[44px] rounded-xl text-[11px] ${dragLock ? "bg-[#E11D48] text-white" : "bg-[#181818]"}`}
-        >
-          {t.drag}
-        </button>
-      </div>
+        <div className="grid grid-cols-3 gap-2">
+          <button type="button" onClick={() => send("input:hotkey", { keys: ["ctrl", "a"] })} className="min-h-[44px] rounded-xl lc-surface text-xs font-medium text-slate-200 active:bg-[#222226]">Ctrl+A</button>
+          <button type="button" onClick={() => send("input:hotkey", { keys: ["ctrl", "c"] })} className="min-h-[44px] rounded-xl lc-surface text-xs font-medium text-slate-200 active:bg-[#222226]">{t.copy}</button>
+          <button type="button" onClick={() => send("input:hotkey", { keys: ["ctrl", "v"] })} className="min-h-[44px] rounded-xl lc-surface text-xs font-medium text-slate-200 active:bg-[#222226]">{t.paste}</button>
+          <button type="button" onClick={() => send("input:hotkey", { keys: ["ctrl", "z"] })} className="min-h-[44px] rounded-xl lc-surface text-xs font-medium text-slate-200 active:bg-[#222226]">{t.undo}</button>
+          <button type="button" onClick={() => send("input:hotkey", { keys: ["win", "d"] })} className="min-h-[44px] rounded-xl lc-surface text-xs font-medium text-slate-200 active:bg-[#222226]">{t.desktop}</button>
+          <button type="button" aria-label={t.closeAdTab} onClick={() => send("tabs:close_popup")} className="min-h-[44px] rounded-xl bg-rose-950/30 border border-rose-500/35 text-xs text-rose-200 flex items-center justify-center active:bg-rose-950/50">
+            <Trash size={16} aria-hidden="true" />
+          </button>
+        </div>
 
-      <div className="grid grid-cols-4 gap-2">
-        <button type="button" onClick={() => send("input:hotkey", { keys: ["enter"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs">Enter</button>
-        <button type="button" onClick={() => send("input:hotkey", { keys: ["backspace"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs">{t.del}</button>
-        <button type="button" onClick={() => send("input:hotkey", { keys: ["tab"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs">Tab</button>
-        <button type="button" onClick={() => send("input:hotkey", { keys: ["escape"] })} className="min-h-[44px] rounded-xl bg-[#0C0C0D] border border-white/10 text-xs">Esc</button>
-      </div>
+        <div className="grid grid-cols-5 gap-2">
+          <button type="button" aria-label="Arrow Left" onClick={() => send("input:hotkey", { keys: ["left"] })} className="min-h-[44px] rounded-xl lc-surface text-slate-200 flex items-center justify-center active:bg-[#222226]"><ArrowLeft size={16} aria-hidden="true" /></button>
+          <button type="button" aria-label="Arrow Down" onClick={() => send("input:hotkey", { keys: ["down"] })} className="min-h-[44px] rounded-xl lc-surface text-slate-200 flex items-center justify-center active:bg-[#222226]"><ArrowDown size={16} aria-hidden="true" /></button>
+          <button type="button" aria-label="Arrow Up" onClick={() => send("input:hotkey", { keys: ["up"] })} className="min-h-[44px] rounded-xl lc-surface text-slate-200 flex items-center justify-center active:bg-[#222226]"><ArrowUp size={16} aria-hidden="true" /></button>
+          <button type="button" aria-label="Arrow Right" onClick={() => send("input:hotkey", { keys: ["right"] })} className="min-h-[44px] rounded-xl lc-surface text-slate-200 flex items-center justify-center active:bg-[#222226]"><ArrowRight size={16} aria-hidden="true" /></button>
+          <button
+            type="button"
+            aria-pressed={dragLock}
+            onClick={() => {
+              const next = !dragLock;
+              setDragLock(next);
+              send(next ? "input:mouse_down" : "input:mouse_up", { button: "left" });
+            }}
+            className={`min-h-[44px] rounded-xl text-[11px] font-medium border ${
+              dragLock
+                ? "bg-[#E11D48] border-[#E11D48] text-white"
+                : "bg-[#161618] border-white/10 text-slate-200 active:bg-[#222226]"
+            }`}
+          >
+            {t.drag}
+          </button>
+        </div>
+
+        <div className="grid grid-cols-4 gap-2">
+          <button type="button" onClick={() => send("input:hotkey", { keys: ["enter"] })} className="min-h-[44px] rounded-xl lc-surface text-xs font-medium text-slate-200 active:bg-[#222226]">Enter</button>
+          <button type="button" onClick={() => send("input:hotkey", { keys: ["backspace"] })} className="min-h-[44px] rounded-xl lc-surface text-xs font-medium text-slate-200 active:bg-[#222226]">{t.del}</button>
+          <button type="button" onClick={() => send("input:hotkey", { keys: ["tab"] })} className="min-h-[44px] rounded-xl lc-surface text-xs font-medium text-slate-200 active:bg-[#222226]">Tab</button>
+          <button type="button" onClick={() => send("input:hotkey", { keys: ["escape"] })} className="min-h-[44px] rounded-xl lc-surface text-xs font-medium text-slate-200 active:bg-[#222226]">Esc</button>
+        </div>
+      </section>
 
       {loupeUrl && (
         <div
-          className="fixed inset-0 z-50 bg-black/85 flex flex-col items-center justify-center gap-4 p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label={t.loupe}
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center gap-4 p-6"
           onClick={() => setLoupeUrl(null)}
         >
-          <img src={loupeUrl} alt="Cursor Loupe" className="w-64 h-64 rounded-2xl border border-rose-500/60" />
+          <img
+            src={loupeUrl}
+            alt="Cursor Loupe"
+            onClick={(e) => e.stopPropagation()}
+            className="w-64 h-64 rounded-2xl border border-[#E11D48]/60 shadow-2xl"
+          />
           <div className="flex gap-3">
             <button
               type="button"
@@ -277,14 +319,14 @@ export function TrackpadView({
                 e.stopPropagation();
                 openLoupe();
               }}
-              className="min-h-[44px] px-4 rounded-xl bg-[#181818] text-xs font-medium"
+              className="min-h-[44px] px-5 rounded-xl lc-surface text-xs font-semibold text-slate-100 active:bg-[#222226]"
             >
               {t.refresh}
             </button>
             <button
               type="button"
               onClick={() => setLoupeUrl(null)}
-              className="min-h-[44px] px-4 rounded-xl bg-[#E11D48] text-white text-xs font-medium"
+              className="min-h-[44px] px-5 rounded-xl bg-[#E11D48] hover:bg-[#be123c] text-white text-xs font-semibold"
             >
               {t.close}
             </button>

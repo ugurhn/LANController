@@ -1,5 +1,39 @@
+import type { CSSProperties } from "react";
 import { X } from "@phosphor-icons/react";
 import { getDict, type Locale } from "../i18n";
+
+function SwitchRow({
+  label,
+  checked,
+  onToggle,
+}: {
+  label: string;
+  checked: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={checked}
+      onClick={onToggle}
+      className="min-h-[50px] px-4 rounded-2xl lc-surface flex items-center justify-between gap-3 text-sm text-slate-100 active:bg-[#222226]"
+    >
+      <span className="text-left">{label}</span>
+      <span
+        aria-hidden="true"
+        className={`relative w-11 h-6 rounded-full shrink-0 border transition-colors ${
+          checked ? "bg-[#E11D48] border-[#E11D48]" : "bg-black/60 border-white/15"
+        }`}
+      >
+        <span
+          className={`block w-4 h-4 rounded-full bg-white absolute top-[3px] transition-transform ${
+            checked ? "translate-x-[22px]" : "translate-x-[3px]"
+          }`}
+        />
+      </span>
+    </button>
+  );
+}
 
 export function SettingsModal({
   open,
@@ -26,28 +60,39 @@ export function SettingsModal({
 }) {
   if (!open) return null;
   const t = getDict(locale);
+  const sensPct = ((sensitivity - 0.5) / 3.5) * 100;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end">
-      <div className="w-full bg-[#0C0C0D] border-t border-white/10 rounded-t-3xl p-5 safe-bottom flex flex-col gap-4">
+    <div
+      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end justify-center"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t.settingsTitle}
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-2xl bg-[#0C0C0E] border-t border-white/12 rounded-t-3xl p-5 pt-3 safe-bottom flex flex-col gap-3.5"
+      >
+        <div className="w-10 h-1 rounded-full bg-white/20 mx-auto mb-1" aria-hidden="true" />
         <div className="flex items-center justify-between">
-          <h3 className="text-base font-semibold text-slate-50">{t.settingsTitle}</h3>
+          <h2 className="text-base font-semibold text-slate-50">{t.settingsTitle}</h2>
           <button
             type="button"
             aria-label={t.close}
             onClick={onClose}
-            className="min-w-[44px] min-h-[44px] rounded-full bg-[#181818] flex items-center justify-center"
+            className="min-w-[44px] min-h-[44px] rounded-full lc-surface flex items-center justify-center text-slate-200 active:bg-[#222226]"
           >
-            <X size={20} />
+            <X size={20} aria-hidden="true" />
           </button>
         </div>
 
-        <div className="flex flex-col gap-2">
+        <div className="rounded-2xl lc-surface p-4 flex flex-col gap-1.5">
           <div className="flex justify-between items-center text-sm">
-            <label htmlFor="lc-sens-slider" className="text-slate-200 font-medium">
+            <label htmlFor="lc-sens-slider" className="text-slate-100 font-medium">
               {t.trackpadSensitivity}
             </label>
-            <span className="text-xs text-rose-400 tabular-mono">{sensitivity.toFixed(1)}x</span>
+            <span className="text-xs font-semibold text-rose-400 tabular-mono">{sensitivity.toFixed(1)}x</span>
           </div>
           <input
             id="lc-sens-slider"
@@ -58,39 +103,23 @@ export function SettingsModal({
             step={0.1}
             value={sensitivity}
             onChange={(e) => onChangeSensitivity(Number(e.target.value))}
-            className="w-full accent-[#E11D48] h-8"
+            style={{ "--range-pct": `${sensPct}%` } as CSSProperties}
+            className="lc-range"
           />
         </div>
 
-        <button
-          type="button"
-          onClick={onToggleShowOpera}
-          className="min-h-[48px] px-4 rounded-xl bg-[#181818] flex items-center justify-between text-sm"
-        >
-          <span>{t.showOperaTabs}</span>
-          <span className={`text-xs font-semibold ${showOperaTabs ? "text-emerald-400" : "text-slate-500"}`}>
-            {showOperaTabs ? t.on : t.off}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onToggleShowDesktop}
-          className="min-h-[48px] px-4 rounded-xl bg-[#181818] flex items-center justify-between text-sm"
-        >
-          <span>{t.showDesktopWindows}</span>
-          <span className={`text-xs font-semibold ${showDesktopWindows ? "text-emerald-400" : "text-slate-500"}`}>
-            {showDesktopWindows ? t.on : t.off}
-          </span>
-        </button>
+        <SwitchRow label={t.showOperaTabs} checked={showOperaTabs} onToggle={onToggleShowOpera} />
+        <SwitchRow label={t.showDesktopWindows} checked={showDesktopWindows} onToggle={onToggleShowDesktop} />
 
         <button
           type="button"
           onClick={onToggleLocale}
-          className="min-h-[48px] px-4 rounded-xl bg-[#181818] flex items-center justify-between text-sm"
+          className="min-h-[50px] px-4 rounded-2xl lc-surface flex items-center justify-between text-sm text-slate-100 active:bg-[#222226]"
         >
           <span>{t.languageLabel}</span>
-          <span className="text-xs font-semibold text-rose-400">{locale.toUpperCase()}</span>
+          <span className="px-2.5 py-1 rounded-lg bg-[#E11D48]/15 border border-[#E11D48]/40 text-xs font-semibold text-rose-300 tabular-mono">
+            {locale.toUpperCase()}
+          </span>
         </button>
       </div>
     </div>
