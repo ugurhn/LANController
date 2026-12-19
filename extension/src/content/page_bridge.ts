@@ -140,12 +140,12 @@ function collectBridgeSnapshot() {
         playerKind: "jwplayer",
         subtitles: caps.map((c, idx) => ({
           id: `jwcap-${idx}`,
-          label: c.label || `Altyazı ${idx}`,
+          label: c.label || `Subtitle ${idx}`,
           active: idx === curCap,
         })),
         qualities: quals.map((q, idx) => ({
           id: `jwq-${idx}`,
-          label: q.label || `Kalite ${idx}`,
+          label: q.label || `Quality ${idx}`,
           active: idx === curQual,
         })),
         skipAdAvailable,
@@ -166,7 +166,7 @@ function collectBridgeSnapshot() {
           if (t && (t.kind === "subtitles" || t.kind === "captions")) {
             subtitles.push({
               id: `vjs-${i}`,
-              label: t.label || t.language || `Altyazı ${i + 1}`,
+              label: t.label || t.language || `Subtitle ${i + 1}`,
               active: t.mode === "showing",
             });
           }
