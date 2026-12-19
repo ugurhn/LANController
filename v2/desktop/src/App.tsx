@@ -296,6 +296,36 @@ export function App() {
             <p className="muted">Initializing local control service...</p>
           </div>
         ) : tab === "overview" ? (
+          <>
+          {state.pendingRequests.length > 0 && (
+            <section className="card" style={{ borderColor: "#e11d48" }}>
+              <h2>{t.pendingTitle}</h2>
+              {state.pendingRequests.map((req) => (
+                <div key={req.requestId} className="device-row">
+                  <div>
+                    <strong>{req.deviceName}</strong>{" "}
+                    <span className="muted">· {req.via} ({req.ip})</span>
+                  </div>
+                  <div className="row">
+                    <button
+                      type="button"
+                      className="btn ok"
+                      onClick={() => void ipc("approve_device", { requestId: req.requestId }).then(() => refresh())}
+                    >
+                      {t.allow}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn danger"
+                      onClick={() => void ipc("deny_device", { requestId: req.requestId }).then(() => refresh())}
+                    >
+                      {t.deny}
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </section>
+          )}
           <div className="grid-2">
             <section className="card">
               <div className="row between">
@@ -392,6 +422,7 @@ export function App() {
               </div>
             </section>
           </div>
+          </>
         ) : tab === "devices" ? (
           <>
             {state.pendingRequests.length > 0 && (

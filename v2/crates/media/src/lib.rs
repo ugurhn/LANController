@@ -1,6 +1,7 @@
 pub mod audio_capture;
 pub mod diagnostics;
 pub mod fmp4;
+pub mod gpu_h264;
 pub mod h264;
 pub mod screen;
 
@@ -163,5 +164,48 @@ mod tests {
         assert!(got_frames > 0, "expected at least one H.264 output frame");
         assert!(got_keyframe, "expected keyframe from H.264 encoder");
         assert!(enc.cached_sps.is_some() && enc.cached_pps.is_some(), "expected SPS/PPS");
+    }
+
+    #[test]
+    fn gpu_zero_copy_h264_smoke_test() {
+        use super::gpu_h264::{GpuH264Session, GpuStepResult};
+        let mut session = match GpuH264Session::new(0, 1920, 120, 10_000) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("GPU_0COPY_SKIPPED reason={e}");
+                return;
+            }
+        };
+        let mut total_ms = 0.0f64;
+        let mut got_frames = 0usize;
+        let mut got_key = false;
+        let mut skipped = 0usize;
+        for i in 0..20 {
+            match session.grab_and_encode(16, i == 0) {
+                Ok(GpuStepResult::Frames { frames, encode_ms, .. }) => {
+                    total_ms += encode_ms as f64;
+                    for f in frames {
+                        got_frames += 1;
+                        if f.is_keyframe {
+                            got_key = true;
+                        }
+                    }
+                }
+                Ok(GpuStepResult::Unchanged { .. }) => skipped += 1,
+                Ok(GpuStepResult::Reacquire) => {
+                    eprintln!("GPU_0COPY_REACQUIRE at i={i}");
+                    break;
+                }
+                Err(e) => panic!("gpu grab_and_encode error: {e}"),
+            }
+        }
+        let avg = if got_frames > 0 { total_ms / got_frames as f64 } else { 0.0 };
+        eprintln!(
+            "GPU_0COPY_BENCH encoder={} {}x{} frames={got_frames} key={got_key} skipped={skipped} avg_ms={avg:.2}",
+            session.encoder_name(),
+            session.width,
+            session.height
+        );
+        assert!(got_frames > 0 || skipped > 0);
     }
 }

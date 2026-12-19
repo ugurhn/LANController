@@ -14,6 +14,7 @@ use lancontroller_core::tunnel::CloudflareTunnelManager;
 use lancontroller_media::audio_capture::{encode_ulaw, AudioCaptureHub};
 use lancontroller_media::diagnostics::TelemetryStore;
 use lancontroller_media::fmp4::{annexb_to_avcc, Fmp4Muxer};
+use lancontroller_media::gpu_h264::{GpuH264Session, GpuStepResult};
 use lancontroller_media::h264::{bgra_to_nv12, even_dim, MfH264Encoder};
 use lancontroller_media::screen::{capture_cursor_loupe, RawGrabResult, ScreenCapturer};
 use lancontroller_win::{audio, autostart, input, smtc};
@@ -812,12 +813,135 @@ fn setup_tray(app: &AppHandle, rt: DesktopRuntime) -> tauri::Result<()> {
     Ok(())
 }
 
+fn emit_encoded_h264_frames(
+    frames: Vec<lancontroller_media::h264::EncodedH264Frame>,
+    is_fmp4: bool,
+    backend: &str,
+    encoder_name: &str,
+    dst_w: u32,
+    dst_h: u32,
+    fps: u32,
+    enc_ms: f32,
+    muxer: &mut Option<Fmp4Muxer>,
+    init_sent: &mut bool,
+    last_frame_ts: &mut std::time::Instant,
+    telemetry: &TelemetryStore,
+    ev_tx: &tokio::sync::mpsc::Sender<VideoEvent>,
+) -> bool {
+    for frame in frames {
+        if is_fmp4 {
+            let parsed = annexb_to_avcc(&frame.annexb);
+            if parsed.avcc_sample.is_empty() {
+                continue;
+            }
+            if muxer.is_none() {
+                let (Some(sps), Some(pps)) = (frame.sps.clone(), frame.pps.clone()) else {
+                    continue;
+                };
+                let m = Fmp4Muxer::new(dst_w, dst_h, 90_000, sps, pps);
+                let init_seg = m.build_init_segment();
+                if ev_tx
+                    .blocking_send(VideoEvent::Init {
+                        codec: m.codec_string(),
+                        mime: m.mime_type(),
+                        format: "fmp4".to_string(),
+                        encoder: encoder_name.to_string(),
+                        width: dst_w,
+                        height: dst_h,
+                        init_segment: Some(init_seg),
+                    })
+                    .is_err()
+                {
+                    return false;
+                }
+                *muxer = Some(m);
+                *init_sent = true;
+                *last_frame_ts = std::time::Instant::now();
+            }
+            let dt = last_frame_ts.elapsed();
+            *last_frame_ts = std::time::Instant::now();
+            let ticks = if dt.as_millis() < 2 {
+                90_000 / fps.max(1)
+            } else {
+                (dt.as_secs_f64() * 90_000.0).round() as u32
+            }
+            .clamp(300, 90_000);
+            let seg = muxer
+                .as_mut()
+                .unwrap()
+                .build_media_segment(&parsed.avcc_sample, frame.is_keyframe, ticks);
+            telemetry.record_screen_frame_with_encoder(
+                backend,
+                encoder_name,
+                seg.len(),
+                enc_ms,
+                dst_w,
+                dst_h,
+            );
+            if ev_tx
+                .blocking_send(VideoEvent::Frame {
+                    is_keyframe: frame.is_keyframe,
+                    data: seg,
+                })
+                .is_err()
+            {
+                return false;
+            }
+        } else {
+            if !*init_sent {
+                let codec = frame
+                    .sps
+                    .as_deref()
+                    .map(lancontroller_media::fmp4::avc1_codec_string)
+                    .unwrap_or_else(|| "avc1.42e01f".to_string());
+                if ev_tx
+                    .blocking_send(VideoEvent::Init {
+                        mime: format!("video/mp4; codecs=\"{codec}\""),
+                        codec,
+                        format: "annexb".to_string(),
+                        encoder: encoder_name.to_string(),
+                        width: dst_w,
+                        height: dst_h,
+                        init_segment: None,
+                    })
+                    .is_err()
+                {
+                    return false;
+                }
+                *init_sent = true;
+            }
+            telemetry.record_screen_frame_with_encoder(
+                backend,
+                encoder_name,
+                frame.annexb.len(),
+                enc_ms,
+                dst_w,
+                dst_h,
+            );
+            if ev_tx
+                .blocking_send(VideoEvent::Frame {
+                    is_keyframe: frame.is_keyframe,
+                    data: frame.annexb,
+                })
+                .is_err()
+            {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 fn run_h264_video_session(
     telemetry: TelemetryStore,
     mut cfg: VideoStreamConfig,
     mut ctl_rx: tokio::sync::mpsc::Receiver<VideoControl>,
     ev_tx: tokio::sync::mpsc::Sender<VideoEvent>,
 ) {
+    let mut gpu_session: Option<GpuH264Session> = None;
+    let mut gpu_disabled = false;
+    let mut gpu_reacquire_failures: u32 = 0;
+
     let capturer = ScreenCapturer::new(telemetry.clone());
     let mut encoder: Option<MfH264Encoder> = None;
     let mut muxer: Option<Fmp4Muxer> = None;
@@ -837,11 +961,17 @@ fn run_h264_video_session(
                 VideoControl::Pause => paused = true,
                 VideoControl::Resume => {
                     paused = false;
+                    if let Some(ref mut g) = gpu_session {
+                        g.request_keyframe();
+                    }
                     if let Some(ref mut enc) = encoder {
                         enc.request_keyframe();
                     }
                 }
                 VideoControl::ForceKeyframe => {
+                    if let Some(ref mut g) = gpu_session {
+                        g.request_keyframe();
+                    }
                     if let Some(ref mut enc) = encoder {
                         enc.request_keyframe();
                     }
@@ -866,6 +996,8 @@ fn run_h264_video_session(
                         cfg.bitrate_kbps = b.clamp(1000, 25000);
                     }
                     if (cfg.monitor, cfg.max_width, cfg.fps, cfg.bitrate_kbps) != prev {
+                        gpu_session = None;
+                        gpu_reacquire_failures = 0;
                         encoder = None;
                         muxer = None;
                         init_sent = false;
@@ -883,6 +1015,99 @@ fn run_h264_video_session(
         }
 
         let t_start = std::time::Instant::now();
+
+        // Primary path: true zero-copy DXGI -> D3D11 VideoProcessor -> NVENC/QSV/AMF
+        if !gpu_disabled && encoder.is_none() {
+            if gpu_session.is_none() {
+                match GpuH264Session::new(cfg.monitor, cfg.max_width, cfg.fps, cfg.bitrate_kbps) {
+                    Ok(s) => {
+                        gpu_session = Some(s);
+                        gpu_reacquire_failures = 0;
+                    }
+                    Err(_) => {
+                        gpu_disabled = true;
+                    }
+                }
+            }
+            if let Some(ref mut gpu) = gpu_session {
+                let wait_ms = (1000 / cfg.fps.max(1)).clamp(4, 16) as u32;
+                match gpu.grab_and_encode(wait_ms, !init_sent) {
+                    Ok(GpuStepResult::Frames {
+                        frames,
+                        meta,
+                        encode_ms,
+                    }) => {
+                        if (meta.cursor != last_cursor || meta.monitor != last_monitor)
+                            && last_meta_sent.elapsed() >= Duration::from_millis(33)
+                        {
+                            last_cursor = meta.cursor.clone();
+                            last_monitor = meta.monitor.clone();
+                            last_meta_sent = std::time::Instant::now();
+                            let _ = ev_tx.try_send(VideoEvent::Meta {
+                                monitors: meta.monitors,
+                                monitor: meta.monitor,
+                                cursor: meta.cursor,
+                            });
+                        }
+                        if !emit_encoded_h264_frames(
+                            frames,
+                            is_fmp4,
+                            "DXGI",
+                            gpu.encoder_name(),
+                            gpu.width,
+                            gpu.height,
+                            cfg.fps,
+                            encode_ms,
+                            &mut muxer,
+                            &mut init_sent,
+                            &mut last_frame_ts,
+                            &telemetry,
+                            &ev_tx,
+                        ) {
+                            return;
+                        }
+                        let target_frame = Duration::from_secs_f64(1.0 / (cfg.fps.max(5) as f64));
+                        let elapsed = t_start.elapsed();
+                        if elapsed < target_frame {
+                            thread::sleep(target_frame - elapsed);
+                        }
+                        continue;
+                    }
+                    Ok(GpuStepResult::Unchanged { meta }) => {
+                        telemetry.record_screen_skipped("DXGI");
+                        if (meta.cursor != last_cursor || meta.monitor != last_monitor)
+                            && last_meta_sent.elapsed() >= Duration::from_millis(33)
+                        {
+                            last_cursor = meta.cursor.clone();
+                            last_monitor = meta.monitor.clone();
+                            last_meta_sent = std::time::Instant::now();
+                            let _ = ev_tx.try_send(VideoEvent::Meta {
+                                monitors: meta.monitors,
+                                monitor: meta.monitor,
+                                cursor: meta.cursor,
+                            });
+                        }
+                        continue;
+                    }
+                    Ok(GpuStepResult::Reacquire) => {
+                        gpu_session = None;
+                        gpu_reacquire_failures += 1;
+                        if gpu_reacquire_failures >= 3 {
+                            gpu_disabled = true;
+                        } else {
+                            thread::sleep(Duration::from_millis(200));
+                        }
+                        continue;
+                    }
+                    Err(_) => {
+                        gpu_session = None;
+                        gpu_disabled = true;
+                    }
+                }
+            }
+        }
+
+        // Fallback path: CPU staging DXGI/GDI -> BGRA-to-NV12 -> MF H.264 HW/SW MFT
         let force_first = encoder.is_none() || !init_sent;
         let grab_opt = capturer.grab_raw_bgra(cfg.monitor, !force_first);
         let Some(grab) = grab_opt else {
@@ -974,106 +1199,22 @@ fn run_h264_video_session(
             });
         }
 
-        for frame in outputs {
-            if is_fmp4 {
-                let parsed = annexb_to_avcc(&frame.annexb);
-                if parsed.avcc_sample.is_empty() {
-                    continue;
-                }
-                if muxer.is_none() {
-                    let (Some(sps), Some(pps)) = (frame.sps.clone(), frame.pps.clone()) else {
-                        continue;
-                    };
-                    let m = Fmp4Muxer::new(dst_w, dst_h, 90_000, sps, pps);
-                    let init_seg = m.build_init_segment();
-                    if ev_tx
-                        .blocking_send(VideoEvent::Init {
-                            codec: m.codec_string(),
-                            mime: m.mime_type(),
-                            format: "fmp4".to_string(),
-                            encoder: enc.encoder_name.to_string(),
-                            width: dst_w,
-                            height: dst_h,
-                            init_segment: Some(init_seg),
-                        })
-                        .is_err()
-                    {
-                        return;
-                    }
-                    muxer = Some(m);
-                    init_sent = true;
-                    last_frame_ts = std::time::Instant::now();
-                }
-                let dt = last_frame_ts.elapsed();
-                last_frame_ts = std::time::Instant::now();
-                let ticks = if dt.as_millis() < 2 {
-                    90_000 / cfg.fps.max(1)
-                } else {
-                    (dt.as_secs_f64() * 90_000.0).round() as u32
-                }
-                .clamp(300, 90_000);
-                let seg = muxer
-                    .as_mut()
-                    .unwrap()
-                    .build_media_segment(&parsed.avcc_sample, frame.is_keyframe, ticks);
-                telemetry.record_screen_frame_with_encoder(
-                    backend,
-                    enc.encoder_name,
-                    seg.len(),
-                    enc_ms,
-                    dst_w,
-                    dst_h,
-                );
-                if ev_tx
-                    .blocking_send(VideoEvent::Frame {
-                        is_keyframe: frame.is_keyframe,
-                        data: seg,
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-            } else {
-                if !init_sent {
-                    let codec = frame
-                        .sps
-                        .as_deref()
-                        .map(lancontroller_media::fmp4::avc1_codec_string)
-                        .unwrap_or_else(|| "avc1.42e01f".to_string());
-                    if ev_tx
-                        .blocking_send(VideoEvent::Init {
-                            mime: format!("video/mp4; codecs=\"{codec}\""),
-                            codec,
-                            format: "annexb".to_string(),
-                            encoder: enc.encoder_name.to_string(),
-                            width: dst_w,
-                            height: dst_h,
-                            init_segment: None,
-                        })
-                        .is_err()
-                    {
-                        return;
-                    }
-                    init_sent = true;
-                }
-                telemetry.record_screen_frame_with_encoder(
-                    backend,
-                    enc.encoder_name,
-                    frame.annexb.len(),
-                    enc_ms,
-                    dst_w,
-                    dst_h,
-                );
-                if ev_tx
-                    .blocking_send(VideoEvent::Frame {
-                        is_keyframe: frame.is_keyframe,
-                        data: frame.annexb,
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-            }
+        if !emit_encoded_h264_frames(
+            outputs,
+            is_fmp4,
+            backend,
+            enc.encoder_name,
+            dst_w,
+            dst_h,
+            cfg.fps,
+            enc_ms,
+            &mut muxer,
+            &mut init_sent,
+            &mut last_frame_ts,
+            &telemetry,
+            &ev_tx,
+        ) {
+            return;
         }
 
         let target_frame = Duration::from_secs_f64(1.0 / (cfg.fps.max(5) as f64));

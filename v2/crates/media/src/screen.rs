@@ -203,6 +203,10 @@ impl DxgiSession {
                 }
                 return DxgiGrabResult::Unavailable;
             }
+            if info.LastPresentTime == 0 {
+                let _ = self.duplication.ReleaseFrame();
+                return DxgiGrabResult::Unchanged;
+            }
             let Some(res) = resource else {
                 let _ = self.duplication.ReleaseFrame();
                 return DxgiGrabResult::Unchanged;
@@ -457,12 +461,12 @@ impl ScreenCapturer {
                     DxgiGrabResult::Unchanged => None,
                     DxgiGrabResult::Unavailable => {
                         cache.dxgi = None;
-                        cache.dxgi_cooldown_until = Some(Instant::now() + Duration::from_secs(3));
+                        cache.dxgi_cooldown_until = Some(Instant::now() + Duration::from_millis(400));
                         None
                     }
                 }
             } else {
-                cache.dxgi_cooldown_until = Some(Instant::now() + Duration::from_secs(3));
+                cache.dxgi_cooldown_until = Some(Instant::now() + Duration::from_millis(400));
                 None
             }
         } else {
@@ -581,12 +585,12 @@ impl ScreenCapturer {
                     DxgiGrabResult::Unchanged => None,
                     DxgiGrabResult::Unavailable => {
                         cache.dxgi = None;
-                        cache.dxgi_cooldown_until = Some(Instant::now() + Duration::from_secs(3));
+                        cache.dxgi_cooldown_until = Some(Instant::now() + Duration::from_millis(400));
                         None
                     }
                 }
             } else {
-                cache.dxgi_cooldown_until = Some(Instant::now() + Duration::from_secs(3));
+                cache.dxgi_cooldown_until = Some(Instant::now() + Duration::from_millis(400));
                 None
             }
         } else {
