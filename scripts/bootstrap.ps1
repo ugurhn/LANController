@@ -3,53 +3,43 @@ $IsTR = ((Get-UICulture).TwoLetterISOLanguageName -eq "tr")
 
 $M = if ($IsTR) {
     @{
-        Title = "=== LANController Web Kurulum & Guncelleyici ==="
-        AskDir = "Kurulum klasoru (Bos birakirsaniz"
-        Updating = "Mevcut kurulum bulundu - en son surum indirilip guncelleniyor..."
-        Downloading = "GitHub uzerinden en son surum indiriliyor..."
-        Installed = "Dosyalar kuruldu / guncellendi"
+        Title = "=== LANController Kurulum ve Guncelleyici ==="
+        Query = "En son surum kontrol ediliyor..."
+        NoAsset = "Son surumde Windows kurulum dosyasi (*_x64-setup.exe) bulunamadi."
+        Downloading = "Indiriliyor:"
+        Launching = "Kurulum sihirbazi baslatiliyor..."
+        Done = "Kurulum islemi tamamlandi."
     }
 } else {
     @{
-        Title = "=== LANController Web Installer & Updater ==="
-        AskDir = "Install directory (Leave empty for"
-        Updating = "Existing installation detected - downloading latest update..."
-        Downloading = "Downloading latest version from GitHub..."
-        Installed = "Files extracted / updated at"
+        Title = "=== LANController Installer & Updater ==="
+        Query = "Checking latest GitHub release..."
+        NoAsset = "No Windows installer asset (*_x64-setup.exe) found in the latest release."
+        Downloading = "Downloading:"
+        Launching = "Launching installer..."
+        Done = "Installer finished."
     }
 }
 
-Write-Host $M.Title -ForegroundColor Magenta
+Write-Host $M.Title -ForegroundColor Cyan
+Write-Host $M.Query
 
-$DefaultDir = Join-Path $env:LOCALAPPDATA "LANController"
-$InputDir = Read-Host "$($M.AskDir): $DefaultDir)"
-$TargetDir = if ([string]::IsNullOrWhiteSpace($InputDir)) { $DefaultDir } else { $InputDir.Trim('"') }
+$Headers = @{ "User-Agent" = "LANController-Bootstrap" }
+$Release = Invoke-RestMethod -Uri "https://api.github.com/repos/ugurhn/LANController/releases/latest" -Headers $Headers
+$Asset = $Release.assets | Where-Object { $_.name -like "*_x64-setup.exe" } | Select-Object -First 1
 
-if (Test-Path (Join-Path $TargetDir ".venv\Scripts\python.exe")) {
-    Write-Host $M.Updating -ForegroundColor Yellow
+if (-not $Asset) {
+    throw $M.NoAsset
 }
 
-if (-not (Test-Path $TargetDir)) {
-    New-Item -ItemType Directory -Path $TargetDir -Force | Out-Null
+$InstallerPath = Join-Path $env:TEMP $Asset.name
+Write-Host "$($M.Downloading) $($Asset.name) ($($Release.tag_name))"
+Invoke-WebRequest -UseBasicParsing -Headers $Headers -Uri $Asset.browser_download_url -OutFile $InstallerPath
+
+try {
+    Write-Host $M.Launching
+    Start-Process -FilePath $InstallerPath -Wait
+    Write-Host $M.Done -ForegroundColor Green
+} finally {
+    Remove-Item -Path $InstallerPath -Force -ErrorAction SilentlyContinue
 }
-
-$TempZip = Join-Path $env:TEMP "lancontroller-main.zip"
-$TempExtract = Join-Path $env:TEMP "lancontroller-extract"
-$CacheBust = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-
-Write-Host $M.Downloading -ForegroundColor Cyan
-Invoke-WebRequest -UseBasicParsing -Headers @{ "Cache-Control" = "no-cache" } -Uri "https://github.com/ugurhn/LANController/archive/refs/heads/main.zip?t=$CacheBust" -OutFile $TempZip
-
-if (Test-Path $TempExtract) { Remove-Item $TempExtract -Recurse -Force }
-Expand-Archive -Path $TempZip -DestinationPath $TempExtract -Force
-
-$ExtractedRoot = Join-Path $TempExtract "LANController-main"
-Get-ChildItem -Path $ExtractedRoot -Force | ForEach-Object {
-    Copy-Item -Path $_.FullName -Destination $TargetDir -Recurse -Force
-}
-
-Remove-Item $TempZip -Force -ErrorAction SilentlyContinue
-Remove-Item $TempExtract -Recurse -Force -ErrorAction SilentlyContinue
-
-Write-Host "$($M.Installed): $TargetDir" -ForegroundColor Green
-& powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $TargetDir "scripts\install.ps1") -SkipDirPrompt -ForceRebuild

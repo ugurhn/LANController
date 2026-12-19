@@ -28,8 +28,8 @@
     "active": true,
     "targets": ["nsis"],
     "resources": {
-      "../../server/static/": "static/",
-      "../../extension/dist/": "extension/dist/"
+      "../static/": "static/",
+      "../extension/dist/": "extension/dist/"
     },
     "icon": [
       "icons/32x32.png",

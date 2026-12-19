@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   build: {
-    outDir: resolve(__dirname, "../server/static"),
+    outDir: resolve(__dirname, "../static"),
     emptyOutDir: true,
   },
   test: {

@@ -1,96 +1,115 @@
 # LANController
 
-A personal local-network remote controller that turns an iPhone (via Safari "Add to Home Screen") into a low-latency remote for **Opera GX** and **Windows 10/11** — built for controlling movies, YouTube, streaming embeds, mouse/keyboard, and system audio from the couch or bed without installing third-party mobile apps.
+A native Windows desktop server (Rust + Tauri v2) and local-network mobile web controller (PWA) for remote control of **Opera GX / Chromium browsers** and **Windows 10/11**. Designed for low-latency media playback control, hardware-accelerated screen streaming, audio bridging, and desktop input from a smartphone without requiring a mobile app store installation.
 
-> **Note:** I built this tool for my own everyday setup using AI-assisted development, and open-sourced it as-is in case anyone wants a hackable local remote without App Store apps, accounts, or cloud relays.
+> **Note:** Built for personal everyday use with AI-assisted development and published as open source under the MIT license without cloud accounts, telemetry, or external relay dependencies.
 
-## What It Actually Does
+## Features
 
-- **Browser Video Control (Opera GX / Chromium MV3):**
-  - Detects `<video>` players even inside nested cross-origin `<iframe>` embeds and open Shadow DOMs.
-  - Filters out tiny trackers and short pre-roll ads via a frame scoring arbitrator.
-  - **YouTube:** Live timeline scrub, variable-speed Jog/Shuttle drag, Skip Ad detection, quality switching (with player menu fallback), subtitle toggle, and next/prev playlist controls.
-  - **Streaming Sites:** Heuristic episode list, source/language tab switching, and one-tap (or optional auto) popup ad-tab closer.
-- **General PC & Prompt Commander (Win32 `SendInput` + Clipboard):**
-  - Target any open desktop window (e.g., an IDE, AI chat window, Discord, Terminal) directly from iPhone, dictate a multiline voice prompt, and paste/submit instantaneously via Windows `CF_UNICODETEXT` clipboard + `Ctrl+V` (+ optional `Enter`).
-  - Bidirectional clipboard pull, arrow pad (`↑ ↓ ← →`), common shortcuts (`Ctrl+A/C/V/Z`, `Win+D`), acceleration-tuned touchpad, Sniper precision toggle, two-finger scroll, drag-lock, and on-demand **Cursor Loupe** (300×300 JPEG preview around the cursor).
-- **Windows Audio & Power (`pycaw` + Win32):**
-  - Master volume, per-app volume mixer (`Opera GX`, etc.), audio output switcher (headphones ↔ speakers/HDMI), Sleep Timer, window switcher, monitor off, lock, sleep, and multi-monitor cursor jump.
-- **Frictionless Pairing & One-Click Setup:**
-  - 6-digit numeric PIN + QR code in the Windows system tray, backed by a 1-year cookie and dynamic PWA `manifest.webmanifest` `start_url` so iOS Home Screen launches remember pairing automatically.
-  - `Setup.bat` / `scripts/install.ps1` auto-elevates to configure the local firewall rule, Python `.venv`, desktop/folder shortcuts, and optional Windows Startup auto-launch.
+- **Native Desktop Application (`src-tauri/`, `desktop/`, `crates/`):**
+  - Single-binary Rust backend with system tray integration, single-instance guard, Windows startup auto-launch toggle, QR code pairing dashboard, device approval controls, and optional Cloudflare Tunnel support.
+  - Zero-copy GPU screen streaming pipeline: **DXGI Output Duplication → D3D11 VideoProcessor (BGRA to NV12) → Media Foundation hardware H.264 encoder → fMP4 (`/ws/video`)**, with automatic fallback to software encoding and MJPEG (`/ws/screen`).
+  - Low-latency system audio capture via **WASAPI** loopback (`/ws/audio`) with automatic 2:1 decimation for 96 kHz output devices and optional microphone mixing toggle.
+  - Win32 `SendInput` mouse/keyboard/clipboard injection, CoreAudio master and per-application volume control, audio output switching, sleep timer, and WinRT SMTC fallback when no browser player is active.
+- **Browser Video Control (`extension/`, Chromium MV3):**
+  - Detects `<video>` players across nested cross-origin `<iframe>` embeds and open Shadow DOMs.
+  - Scores media candidates across tabs and frames to ignore trackers and short pre-roll advertisements.
+  - **YouTube:** Live timeline scrubbing, Jog/Shuttle drag, Skip Ad detection, quality switching, subtitle toggle, and playlist navigation.
+  - **Streaming Sites:** Heuristic episode/source extraction and popup tab cleanup.
+- **Mobile OLED PWA (`web/`):**
+  - Pure `#000000` OLED interface installable via Safari (**Add to Home Screen**) or Android Chrome.
+  - **Cinema Mode:** Fullscreen view with auto-hiding HUD, double-tap `±10s` seek, unified settings sheet, PiP trigger where supported by the browser, and persisted trackpad/mouse toggle (defaults to `pad` mode).
+  - **Remote & PC Tabs:** Video remote, trackpad with sensitivity/sniper controls and on-demand Cursor Loupe, tab manager, live keyboard input, and Windows audio/power controls.
+- **Pairing & Security:**
+  - 6-digit numeric PIN paired via QR code, persisted with a 1-year `lc_token` cookie and dynamic `manifest.webmanifest` `start_url`.
+  - Per-device approval workflow with block/unblock controls, per-device permissions (control, screen, audio), PIN rate limiting, and loopback + extension origin validation on `/ws/extension`.
 
-## Quick Setup (Windows + Opera GX + iPhone)
+## Installation (Windows 10/11)
 
-Choose whichever install method you prefer (all run the same setup wizard that lets you pick the install folder, Desktop/Start Menu icons, Firewall rule `8765`, and Windows Startup auto-launch):
+### Option A: Windows Installer (Recommended)
+1. Download `LANController_<version>_x64-setup.exe` from the [Releases](https://github.com/ugurhn/LANController/releases/latest) page.
+2. Run the installer. Existing installations are upgraded in place.
+3. Launch **LANController** from the Start Menu or Desktop shortcut and scan the QR code from your phone.
 
-### Option A: One-Command Install via Git (Recommended)
-```powershell
-git clone https://github.com/ugurhn/LANController.git "$env:LOCALAPPDATA\LANController"; & "$env:LOCALAPPDATA\LANController\scripts\install.ps1"
-```
-
-### Option B: One-Line PowerShell Web Installer (No Git Required)
+### Option B: PowerShell Release Installer
+Downloads and launches the latest GitHub Release installer (`*_x64-setup.exe`):
 ```powershell
 irm https://raw.githubusercontent.com/ugurhn/LANController/main/scripts/bootstrap.ps1 | iex
 ```
-*(Note: Browsers with aggressive paste protection such as Opera GX may show a warning when copying `irm ... | iex` commands via a Copy button; use Option A or C if you prefer not to bypass it, or inspect [`scripts/bootstrap.ps1`](scripts/bootstrap.ps1) before running.)*
+*(Browsers with strict paste protection may warn on `irm ... | iex` snippets; inspect [`scripts/bootstrap.ps1`](scripts/bootstrap.ps1) or use Option A directly.)*
 
-### Option C: Download ZIP (`Setup.bat`)
-1. Click **Code → Download ZIP** and extract it anywhere (even `Downloads`).
-2. Double-click `Setup.bat` — it will offer to copy itself cleanly into `%LOCALAPPDATA%\LANController`, install dependencies, and configure shortcuts/auto-start.
+### Loading the Browser Extension (Optional, for Deep Browser Control)
+1. Open `opera://extensions` (or `chrome://extensions`).
+2. Enable **Developer mode**.
+3. Click **Load unpacked** and select the `extension\dist` directory inside your installation folder (the desktop dashboard shows the exact path and opens the extensions page).
+
+### Firewall Rule (Optional)
+If Windows Firewall blocks phone connections on port `8765`, run in an elevated PowerShell prompt:
+```powershell
+.\scripts\setup-firewall.ps1 -Port 8765
+```
+
+### Uninstall
+Uninstall **LANController** via **Windows Settings → Apps → Installed apps** (or `uninstall.exe` inside the installation directory).
+
+## Building from Source
 
 ### Prerequisites
 - Windows 10/11
-- Python 3.12+
-- Node.js 20+ (only needed if rebuilding `extension/` or `web/`)
-- Opera GX (or any Chromium browser supporting unpacked MV3 extensions)
+- Rust stable toolchain (`cargo`, `rustc`)
+- Node.js 20+ and npm
+- WebView2 runtime (included on modern Windows 10/11)
+- Tauri CLI (`cargo install tauri-cli` or `npx @tauri-apps/cli`)
 
-### 1. Install Dependencies & Build
+### Build Steps
 ```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r server\requirements.txt
-
+# 1. Build the Chromium MV3 extension
 cd extension
 npm install
 npm run build
 cd ..
 
+# 2. Build the mobile PWA (outputs to ./static)
 cd web
 npm install
 npm run build
 cd ..
+
+# 3. Build the desktop dashboard frontend (outputs to ./desktop/dist)
+cd desktop
+npm install
+npm run build
+cd ..
+
+# 4. Build the Rust/Tauri application and NSIS installer
+cargo tauri build
 ```
 
-### 2. Open Local Firewall Port (Administrator PowerShell, once)
+## Verification & Tests
 ```powershell
-.\scripts\setup-firewall.ps1
-```
-
-### 3. Load the Opera GX Extension (once)
-During setup, `Setup.bat` / `install.ps1` copies `<install-dir>\extension\dist` to your clipboard and opens `opera://extensions` alongside a 3-step guide page inside Opera GX:
-1. Enable **Developer mode** (top right).
-2. Click **Load unpacked** (top left).
-3. Paste (`Ctrl+V`) and select `<install-dir>\extension\dist`.
-
-### Uninstall
-Double-click `Uninstall.bat` in the install folder (or **Start Menu → LANController → Uninstall LANController**). It stops background processes, removes shortcuts, startup entries, firewall rules, and optionally removes `%APPDATA%\LANController` and the install folder.
-
-### 4. Run & Pair iPhone
-* Run `.\run.ps1 -OpenQR` (or double-click `Start-LANController.bat` for console mode / `LANController.vbs` for silent tray mode).
-* Optionally run `.\scripts\create-shortcut.ps1` to generate Desktop & folder `.lnk` shortcuts with the app icon.
-* Scan the QR code (or open `http://<your-pc-lan-ip>:8765` in Safari and enter the 6-digit PIN), then tap **Share → Add to Home Screen**.
-
-## Known Limitations
-- **iOS Haptics & HTTPS:** Plain `http://` over LAN works for WebSockets and iOS Home Screen standalone mode, but iOS Safari disables `navigator.vibrate()` and restricts HTTPS-only Web APIs (such as Service Worker offline caching and `navigator.wakeLock`).
-- **Site Heuristics:** Arbitrary streaming sites vary in markup; the generic extractor handles common episode/source patterns, while specific custom sites may need tailored CSS selectors.
-- **Fullscreen User Gesture:** Browsers block remote JS `requestFullscreen()` without a user gesture; when blocked, the extension focuses the player and delegates a Win32 `F` key press via the PC engine.
-
-## Tests
-```powershell
-.\.venv\Scripts\python.exe -m pytest server\tests -v
+cargo test --workspace
 cd extension; npm run typecheck; npm test; cd ..
 cd web; npm run typecheck; npm test; cd ..
+cd desktop; npm run typecheck; npm run build; cd ..
 ```
+
+## Repository Structure
+- `crates/core/` — HTTP/WebSocket server (`axum`), config, pairing, device approval, rate limiting, sleep timer, and Cloudflare Tunnel manager.
+- `crates/media/` — DXGI capture, D3D11/Media Foundation H.264 encoder, fMP4 muxer, WASAPI audio capture, Cursor Loupe, and telemetry diagnostics.
+- `crates/win/` — Win32 input injection, CoreAudio volume/output management, autostart registry integration, and SMTC fallback.
+- `src-tauri/` — Tauri v2 shell, system tray, IPC commands, and NSIS bundling configuration.
+- `desktop/` — Desktop pairing and diagnostics dashboard (React + TypeScript + Vite).
+- `web/` — Mobile OLED PWA (React + TypeScript + Tailwind CSS + Vite; builds to `static/`).
+- `extension/` — Opera GX / Chromium MV3 media and tab bridge (builds to `extension/dist/`).
+- `scripts/` — Release bootstrapper and firewall helper scripts.
+
+## Known Limitations
+- **Plain LAN HTTP & Mobile APIs:** Local `http://` works for WebSockets and iOS Home Screen launch, but browsers restrict HTTPS-only APIs such as WebCodecs, Service Worker offline caching, `navigator.wakeLock`, and `navigator.vibrate()`.
+- **iOS Auto Picture-in-Picture:** Screen video streams over `/ws/video` as video-only fMP4 while audio uses the separate low-latency `/ws/audio` WebAudio bridge. As a result, iOS swipe-home automatic PiP is not guaranteed in standalone Home Screen PWAs.
+- **Streaming Site Heuristics:** Third-party streaming embeds vary in markup; custom sites may require site-specific selectors.
+
+## Legacy Version
+The earlier Python implementation is preserved in git history under tag [`v1.0.0-python`](https://github.com/ugurhn/LANController/tree/v1.0.0-python).
 
 ## License
 [MIT](LICENSE)

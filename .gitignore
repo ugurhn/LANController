@@ -1,20 +1,12 @@
-# Python
-__pycache__/
-*.py[cod]
-*.egg-info/
-.venv/
-venv/
-.pytest_cache/
-
 # Node / Frontend / Extension builds
 node_modules/
 web/dist/
 extension/dist/
-server/static/
-v2/desktop/dist/
+static/
+desktop/dist/
 
 # Rust / Tauri builds
-v2/target/
+target/
 
 # Local runtime config & secrets
 .lancontroller.json

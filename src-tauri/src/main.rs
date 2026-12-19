@@ -1289,12 +1289,11 @@ fn main() {
     let static_dir = resolve_candidate(
         &[
             "static",
-            "../server/static",
-            "../../server/static",
-            "../../../server/static",
-            "server/static",
+            "../static",
+            "../../static",
+            "../../../static",
         ],
-        "server/static",
+        "static",
     );
     let extension_dist_dir = resolve_candidate(
         &[
