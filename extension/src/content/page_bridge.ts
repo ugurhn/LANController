@@ -8,9 +8,14 @@ interface AnyPlayerWindow extends Window {
     getQualityLevels?: () => Array<{ label?: string }>;
     getCurrentQuality?: () => number;
     setCurrentQuality?: (idx: number) => void;
+    getPosition?: () => number;
+    getDuration?: () => number;
+    seek?: (pos: number) => void;
   };
   videojs?: {
     getAllPlayers?: () => Array<{
+      currentTime?: (sec?: number) => number;
+      duration?: () => number;
       textTracks?: () => {
         length: number;
         [idx: number]: { label?: string; language?: string; kind?: string; mode?: string };
@@ -193,6 +198,46 @@ window.addEventListener("message", (ev) => {
   const { action, value } = ev.data;
   if (action === "skipAd") {
     document.querySelector<HTMLElement>(SKIP_SELECTOR)?.click();
+  } else if (action === "seek" && typeof value === "number") {
+    if (typeof win.jwplayer === "function") {
+      try {
+        const jw = win.jwplayer();
+        const dur = jw.getDuration?.() ?? Infinity;
+        const maxT = Number.isFinite(dur) && dur > 0 ? Math.max(0, dur - 0.5) : value;
+        jw.seek?.(Math.max(0, Math.min(maxT, value)));
+      } catch {
+        // Ignore partial jwplayer init
+      }
+    } else if (typeof win.videojs?.getAllPlayers === "function") {
+      try {
+        const vjs = win.videojs.getAllPlayers()[0];
+        vjs?.currentTime?.(Math.max(0, value));
+      } catch {
+        // Ignore partial videojs init
+      }
+    }
+  } else if (action === "seekDelta" && typeof value === "number") {
+    if (typeof win.jwplayer === "function") {
+      try {
+        const jw = win.jwplayer();
+        const cur = jw.getPosition?.() ?? 0;
+        const dur = jw.getDuration?.() ?? Infinity;
+        const maxT = Number.isFinite(dur) && dur > 0 ? Math.max(0, dur - 0.5) : Infinity;
+        jw.seek?.(Math.max(0, Math.min(maxT, cur + value)));
+      } catch {
+        // Ignore partial jwplayer init
+      }
+    } else if (typeof win.videojs?.getAllPlayers === "function") {
+      try {
+        const vjs = win.videojs.getAllPlayers()[0];
+        const cur = vjs?.currentTime?.() ?? 0;
+        const dur = vjs?.duration?.() ?? Infinity;
+        const maxT = Number.isFinite(dur) && dur > 0 ? Math.max(0, dur - 0.5) : Infinity;
+        vjs?.currentTime?.(Math.max(0, Math.min(maxT, cur + value)));
+      } catch {
+        // Ignore partial videojs init
+      }
+    }
   } else if (action === "prepareFocus") {
     (document.activeElement as HTMLElement | null)?.blur?.();
     const ytPlayer = document.getElementById("movie_player");

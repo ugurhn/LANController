@@ -344,6 +344,12 @@ impl ConnectionHub {
                     h("system:fullscreen_fallback".to_string(), payload).await;
                 }
             }
+            "ext:seek_fallback" => {
+                let handler = self.inner.read().unwrap().system_handler.clone();
+                if let Some(h) = handler {
+                    h("system:seek_fallback".to_string(), payload).await;
+                }
+            }
             "ext:ping" => {
                 self.send_to_extension(&json!({ "type": "ext:pong", "payload": {} }));
             }

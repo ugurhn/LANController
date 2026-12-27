@@ -595,6 +595,28 @@ async fn handle_system_action(
             })
             .await;
         }
+        "system:seek_fallback" => {
+            let action = payload
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let value = payload.get("value").and_then(Value::as_f64).unwrap_or(0.0);
+            let _ = tokio::task::spawn_blocking(move || {
+                input::focus_opera();
+                match action.as_str() {
+                    "seekDelta" => {
+                        let key = if value >= 0.0 { "right" } else { "left" };
+                        input::press_hotkey(&[key.to_string()]);
+                    }
+                    "play" | "pause" | "toggle" => {
+                        input::press_hotkey(&["space".to_string()]);
+                    }
+                    _ => {}
+                }
+            })
+            .await;
+        }
         "sleep_timer:start" => {
             let seconds = payload
                 .get("seconds")
@@ -633,6 +655,15 @@ async fn handle_system_action(
             match action {
                 "play" | "pause" | "toggle" => {
                     input::press_hotkey(&["media_play_pause".to_string()])
+                }
+                "seekDelta" => {
+                    let value = payload.get("value").and_then(Value::as_f64).unwrap_or(0.0);
+                    let key = if value >= 0.0 { "right" } else { "left" };
+                    let _ = tokio::task::spawn_blocking(move || {
+                        input::focus_opera();
+                        input::press_hotkey(&[key.to_string()]);
+                    })
+                    .await;
                 }
                 "next" => input::press_hotkey(&["media_next".to_string()]),
                 "prev" => input::press_hotkey(&["media_prev".to_string()]),

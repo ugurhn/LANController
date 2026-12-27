@@ -51,6 +51,58 @@ describe("TrackpadView, TabsView and SystemView", () => {
     expect(send).not.toHaveBeenCalledWith("input:mouse_click", expect.anything());
   });
 
+  it("accumulates sub-pixel moves, suppresses tap-click while dragLock is on, and releases on unmount", () => {
+    const send = vi.fn();
+    const { unmount } = render(
+      <TrackpadView token="tok" windows={[]} sensitivity={0.5} send={send} locale="en" />,
+    );
+    const pad = screen.getByText(/TRACKPAD/i).parentElement!;
+    pad.setPointerCapture = vi.fn();
+
+    // Engage Drag lock
+    fireEvent.click(screen.getByRole("button", { name: /^Drag$/i }));
+    expect(send).toHaveBeenCalledWith("input:mouse_down", { button: "left" });
+
+    // Light tap on pad while dragLock is ON must NOT emit mouse_click (would drop drag!)
+    send.mockClear();
+    fireEvent.pointerDown(pad, { pointerId: 1, clientX: 50, clientY: 50 });
+    fireEvent.pointerUp(pad, { pointerId: 1, clientX: 50, clientY: 50 });
+    expect(send).not.toHaveBeenCalledWith("input:mouse_click", expect.anything());
+
+    // Two small 1px moves at 0.5 sensitivity accumulate to dx: 1 (previously dropped to 0!)
+    fireEvent.pointerDown(pad, { pointerId: 1, clientX: 50, clientY: 50 });
+    fireEvent.pointerMove(pad, { pointerId: 1, clientX: 51, clientY: 50 });
+    fireEvent.pointerMove(pad, { pointerId: 1, clientX: 52, clientY: 50 });
+    fireEvent.pointerUp(pad, { pointerId: 1, clientX: 52, clientY: 50 });
+    expect(send).toHaveBeenCalledWith("input:mouse_move", { dx: 1, dy: 0 });
+
+    // Unmounting while dragLock is held must release left mouse button
+    send.mockClear();
+    unmount();
+    expect(send).toHaveBeenCalledWith("input:mouse_up", { button: "left" });
+  });
+
+  it("supports double-tap-and-hold drag directly on trackpad", () => {
+    const send = vi.fn();
+    render(<TrackpadView token="tok" windows={[]} sensitivity={2.0} send={send} locale="en" />);
+    const pad = screen.getByText(/TRACKPAD/i).parentElement!;
+    pad.setPointerCapture = vi.fn();
+
+    // First quick tap
+    fireEvent.pointerDown(pad, { pointerId: 1, clientX: 40, clientY: 40 });
+    fireEvent.pointerUp(pad, { pointerId: 1, clientX: 40, clientY: 40 });
+    expect(send).toHaveBeenCalledWith("input:mouse_click", { button: "left" });
+
+    // Second touch down within 280ms engages left mouse_down, moves, and releases on lift
+    send.mockClear();
+    fireEvent.pointerDown(pad, { pointerId: 2, clientX: 40, clientY: 40 });
+    expect(send).toHaveBeenCalledWith("input:mouse_down", { button: "left" });
+    fireEvent.pointerMove(pad, { pointerId: 2, clientX: 60, clientY: 50 });
+    fireEvent.pointerUp(pad, { pointerId: 2, clientX: 60, clientY: 50 });
+    expect(send).toHaveBeenCalledWith("input:mouse_move", { dx: 40, dy: 20 });
+    expect(send).toHaveBeenCalledWith("input:mouse_up", { button: "left" });
+  });
+
   it("focuses Opera on header click, switches Opera tabs, and collapses sections without duplicate Eye toggle", () => {
     const send = vi.fn();
     render(
@@ -153,6 +205,13 @@ describe("TrackpadView, TabsView and SystemView", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Pause$/i }));
     expect(send).toHaveBeenCalledWith("media:command", { action: "toggle" });
     expect(screen.getByRole("button", { name: /^Play$/i })).toBeInTheDocument();
+
+    // Easy PC volume slider right inside Cinema Mode
+    const volSlider = screen.getByRole("slider", { name: /Master Volume/i });
+    fireEvent.change(volSlider, { target: { value: "0.42" } });
+    expect(send).toHaveBeenCalledWith("audio:master_volume", { value: 0.42 });
+    fireEvent.click(screen.getByRole("button", { name: /Master Volume/i }));
+    expect(send).toHaveBeenCalledWith("audio:master_mute", { muted: true });
 
     const lockBtn = screen.getByRole("button", { name: /Lock Screen/i });
     fireEvent.click(lockBtn);

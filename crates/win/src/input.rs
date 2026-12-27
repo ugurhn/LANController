@@ -139,6 +139,9 @@ fn send_inputs(inputs: &[INPUT]) {
 }
 
 pub fn move_mouse(dx: i32, dy: i32) {
+    if dx == 0 && dy == 0 {
+        return;
+    }
     send_inputs(&[mouse_input(dx, dy, 0, MOUSEEVENTF_MOVE)]);
 }
 

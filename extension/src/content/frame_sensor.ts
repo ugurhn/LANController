@@ -85,9 +85,27 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (el.paused) void el.play().catch(() => {});
     else el.pause();
   } else if (action === "seek" && typeof value === "number") {
-    el.currentTime = Math.max(0, Math.min(el.duration || value, value));
+    const maxT = Number.isFinite(el.duration) && el.duration > 0 ? Math.max(0, el.duration - 0.5) : value;
+    const target = Math.max(0, Math.min(maxT, value));
+    el.currentTime = target;
+    window.postMessage({ source: "lancontroller-sensor", type: "cmd", action: "seek", value: target }, "*");
   } else if (action === "seekDelta" && typeof value === "number") {
-    el.currentTime = Math.max(0, el.currentTime + value);
+    if (el.readyState === 0) {
+      sendResponse({ ok: false });
+      return;
+    }
+    const maxT =
+      Number.isFinite(el.duration) && el.duration > 0 ? Math.max(0, el.duration - 0.5) : Infinity;
+    const target = Math.max(0, Math.min(maxT, el.currentTime + value));
+    const before = el.currentTime;
+    el.currentTime = target;
+    // Also delegate to JWPlayer / Video.js MAIN-world API if direct assignment is blocked or managed virtually
+    if (bridgeData.playerKind === "jwplayer" || bridgeData.playerKind === "videojs") {
+      window.postMessage({ source: "lancontroller-sensor", type: "cmd", action: "seekDelta", value }, "*");
+    } else if (Math.abs(el.currentTime - before) < 0.05 && Math.abs(target - before) >= 0.5) {
+      sendResponse({ ok: false });
+      return;
+    }
   } else if (action === "setRate" && typeof value === "number") {
     el.playbackRate = Math.max(0.25, Math.min(4.0, value));
   } else if (action === "toggleMute") {

@@ -953,6 +953,8 @@ async fn handle_client_ws(
         }
     });
 
+    let mut held_buttons: std::collections::HashSet<String> = std::collections::HashSet::new();
+
     while let Some(Ok(msg)) = receiver.next().await {
         if let Message::Text(text) = msg {
             if let Ok(val) = serde_json::from_str::<Value>(&text) {
@@ -961,11 +963,37 @@ async fn handle_client_ws(
                     .lock()
                     .unwrap()
                     .get_device_permissions(&resolved_id, &device_secret);
+                if perms.input {
+                    let msg_type = val.get("type").and_then(Value::as_str).unwrap_or("");
+                    let btn = val
+                        .get("payload")
+                        .and_then(|p| p.get("button"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("left");
+                    match msg_type {
+                        "input:mouse_down" => {
+                            held_buttons.insert(btn.to_string());
+                        }
+                        "input:mouse_up" | "input:mouse_click" | "input:mouse_click_at" => {
+                            held_buttons.remove(btn);
+                        }
+                        _ => {}
+                    }
+                }
                 st.hub.handle_client_message(&val, Some(&perms)).await;
             }
         } else if matches!(msg, Message::Close(_)) {
             break;
         }
+    }
+
+    for btn in held_buttons {
+        st.hub
+            .handle_client_message(
+                &json!({ "type": "input:mouse_up", "payload": { "button": btn } }),
+                None,
+            )
+            .await;
     }
 
     st.hub.unregister_client(client_id);

@@ -1,4 +1,4 @@
-import { pickBestCandidate } from "./arbitrator";
+import { pickBestCandidate, scoreCandidate } from "./arbitrator";
 import { PopupTracker, snapshotTabs } from "./tabs";
 import type { FrameMediaCandidate, TopIntelligenceSnapshot } from "../shared/protocol";
 
@@ -16,8 +16,20 @@ function keyFor(tabId: number, frameId: number): string {
   return `${tabId}:${frameId}`;
 }
 
+const STALE_CANDIDATE_MS = 6000;
+
+function pruneStaleCandidates(): void {
+  const now = Date.now();
+  for (const [k, c] of candidates.entries()) {
+    if (now - c.updatedAt > STALE_CANDIDATE_MS) {
+      candidates.delete(k);
+    }
+  }
+}
+
 async function emitState(): Promise<void> {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  pruneStaleCandidates();
   const tabs = await snapshotTabs(popups);
   const activeTab = tabs.find((t) => t.active);
   const audibleIds = new Set(tabs.filter((t) => t.audible).map((t) => t.id));
@@ -101,6 +113,7 @@ async function routeCommand(msg: { type: string; payload: Record<string, unknown
     return;
   }
 
+  pruneStaleCandidates();
   const tabs = await snapshotTabs(popups);
   const activeTab = tabs.find((t) => t.active);
   const audibleIds = new Set(tabs.filter((t) => t.audible).map((t) => t.id));
@@ -111,17 +124,44 @@ async function routeCommand(msg: { type: string; payload: Record<string, unknown
     return;
   }
 
-  if (type === "media:command" && best) {
-    if (payload.action === "fullscreen") {
-      const res = await chrome.tabs.sendMessage(best.tabId, msg, { frameId: best.frameId }).catch(() => null);
-      if (!res?.ok && ws?.readyState === WebSocket.OPEN) {
+  if (type === "media:command") {
+    const action = typeof payload.action === "string" ? payload.action : "";
+    const ordered = Array.from(candidates.values())
+      .filter((c) => (best ? c.tabId === best.tabId : activeTab ? c.tabId === activeTab.id : false))
+      .sort(
+        (a, b) =>
+          scoreCandidate(b, activeTab?.id ?? null, audibleIds) -
+          scoreCandidate(a, activeTab?.id ?? null, audibleIds),
+      );
+
+    if (action === "fullscreen") {
+      for (const c of ordered) {
+        const res = await chrome.tabs.sendMessage(c.tabId, msg, { frameId: c.frameId }).catch(() => null);
+        if (res?.ok) return;
+      }
+      if (ws?.readyState === WebSocket.OPEN) {
         ws.send(JSON.stringify({ type: "ext:fullscreen_fallback", payload: { key: "f" } }));
       }
       return;
     }
-    await chrome.tabs.sendMessage(best.tabId, msg, { frameId: best.frameId }).catch(() => {});
-    if (payload.action === "skipAd" && activeTab) {
+
+    let handled = false;
+    for (const c of ordered) {
+      const res = await chrome.tabs.sendMessage(c.tabId, msg, { frameId: c.frameId }).catch(() => null);
+      if (res?.ok) {
+        handled = true;
+        break;
+      }
+    }
+
+    if (action === "skipAd" && activeTab) {
       await chrome.tabs.sendMessage(activeTab.id, msg, { frameId: 0 }).catch(() => {});
+    }
+
+    if (!handled && ws?.readyState === WebSocket.OPEN) {
+      if (action === "seekDelta" || action === "toggle" || action === "play" || action === "pause") {
+        ws.send(JSON.stringify({ type: "ext:seek_fallback", payload }));
+      }
     }
   }
 }

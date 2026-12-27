@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowClockwise,
   ArrowCounterClockwise,
@@ -8,6 +8,7 @@ import {
   CursorClick,
   DeviceRotate,
   GearSix,
+  HandGrabbing,
   HandTap,
   Keyboard,
   Lock,
@@ -122,6 +123,8 @@ export function ScreenView({
   deviceSecret = "",
   sensitivity = 2.0,
   mediaPaused = true,
+  masterVolume = 1,
+  masterMuted = false,
   audioBridge,
   send,
   locale,
@@ -131,6 +134,8 @@ export function ScreenView({
   deviceSecret?: string;
   sensitivity?: number;
   mediaPaused?: boolean;
+  masterVolume?: number;
+  masterMuted?: boolean;
   audioBridge?: AudioBridgeController;
   send: (type: string, payload?: Record<string, unknown>) => void;
   locale?: Locale;
@@ -139,6 +144,12 @@ export function ScreenView({
   const internalBridge = useAudioBridge({ token: audioBridge ? "" : token, deviceId, deviceSecret });
   const activeBridge = audioBridge ?? internalBridge;
   const { audioOn, toggleAudio: toggleBridgeAudio } = activeBridge;
+
+  useEffect(() => {
+    send("audio:refresh");
+  }, [send]);
+
+  const volPct = Math.max(0, Math.min(100, masterVolume * 100));
 
   const [hasFrame, setHasFrame] = useState(false);
   const hasFrameRef = useRef(false);
@@ -240,8 +251,55 @@ export function ScreenView({
   const longPressTimerRef = useRef<number | null>(null);
   const lastTapRef = useRef<number>(0);
   const scrollRemainder = useRef(0);
+  const lastScrollCentroidRef = useRef<{ x: number; y: number } | null>(null);
+  const hadMultiTouchRef = useRef(false);
   const padRemainder = useRef({ x: 0, y: 0 });
   const lastAbsMoveAt = useRef(0);
+  const [dragLock, setDragLock] = useState(false);
+  const dragLockRef = useRef(false);
+  const tapDragActiveRef = useRef(false);
+
+  const releaseScreenDrag = useCallback(() => {
+    if (tapDragActiveRef.current) {
+      tapDragActiveRef.current = false;
+      send("input:mouse_up", { button: "left" });
+    }
+    if (dragLockRef.current) {
+      dragLockRef.current = false;
+      setDragLock(false);
+      send("input:mouse_up", { button: "left" });
+    }
+  }, [send]);
+
+  const toggleScreenDragLock = useCallback(() => {
+    if (tapDragActiveRef.current) {
+      tapDragActiveRef.current = false;
+    }
+    const next = !dragLockRef.current;
+    dragLockRef.current = next;
+    setDragLock(next);
+    send(next ? "input:mouse_down" : "input:mouse_up", { button: "left" });
+  }, [send]);
+
+  useEffect(() => {
+    if (mouseMode === "off" || locked) {
+      releaseScreenDrag();
+    }
+  }, [mouseMode, locked, releaseScreenDrag]);
+
+  useEffect(() => {
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") releaseScreenDrag();
+    };
+    const onPageHide = () => releaseScreenDrag();
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("pagehide", onPageHide);
+      releaseScreenDrag();
+    };
+  }, [releaseScreenDrag]);
 
   const resetHudAutoHide = useCallback(() => {
     if (hudTimerRef.current !== null) {
@@ -879,6 +937,17 @@ export function ScreenView({
     }
   };
 
+  const computeCentroid = () => {
+    let sx = 0;
+    let sy = 0;
+    for (const pt of activeTouches.current.values()) {
+      sx += pt.x;
+      sy += pt.y;
+    }
+    const n = Math.max(1, activeTouches.current.size);
+    return { x: sx / n, y: sy / n };
+  };
+
   const onSurfacePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (locked || zoom2x) return;
     try {
@@ -889,8 +958,19 @@ export function ScreenView({
     activeTouches.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (activeTouches.current.size === 1) {
-      gestureStart.current = { x: e.clientX, y: e.clientY, moved: false, time: Date.now(), longFired: false };
-      if (mouseMode === "touch") {
+      const now = Date.now();
+      gestureStart.current = { x: e.clientX, y: e.clientY, moved: false, time: now, longFired: false };
+      hadMultiTouchRef.current = false;
+      lastScrollCentroidRef.current = null;
+      scrollRemainder.current = 0;
+
+      if (mouseMode === "pad" && !dragLockRef.current && now - lastTapRef.current < 280) {
+        lastTapRef.current = 0;
+        tapDragActiveRef.current = true;
+        send("input:mouse_down", { button: "left" });
+        return;
+      }
+      if (mouseMode === "touch" && !dragLockRef.current) {
         clearLongPress();
         longPressTimerRef.current = window.setTimeout(() => {
           gestureStart.current.longFired = true;
@@ -900,6 +980,13 @@ export function ScreenView({
         }, 430);
       }
     } else {
+      hadMultiTouchRef.current = true;
+      lastScrollCentroidRef.current = computeCentroid();
+      scrollRemainder.current = 0;
+      if (tapDragActiveRef.current) {
+        tapDragActiveRef.current = false;
+        send("input:mouse_up", { button: "left" });
+      }
       clearLongPress();
     }
   };
@@ -912,7 +999,26 @@ export function ScreenView({
     const dy = e.clientY - prev.y;
     activeTouches.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
+    if (activeTouches.current.size >= 2 && mouseMode !== "off") {
+      gestureStart.current.moved = true;
+      const cur = computeCentroid();
+      if (lastScrollCentroidRef.current) {
+        const cDx = cur.x - lastScrollCentroidRef.current.x;
+        const cDy = cur.y - lastScrollCentroidRef.current.y;
+        const scrollDelta = rotated90 ? -cDx : cDy;
+        scrollRemainder.current += scrollDelta * 6;
+        const sendScroll = Math.trunc(scrollRemainder.current);
+        if (Math.abs(sendScroll) >= 30) {
+          scrollRemainder.current -= sendScroll;
+          send("input:scroll", { dy: sendScroll });
+        }
+      }
+      lastScrollCentroidRef.current = cur;
+      return;
+    }
+
     if (activeTouches.current.size === 1) {
+      if (hadMultiTouchRef.current) return;
       if (Math.hypot(e.clientX - gestureStart.current.x, e.clientY - gestureStart.current.y) > 6) {
         gestureStart.current.moved = true;
         clearLongPress();
@@ -939,15 +1045,6 @@ export function ScreenView({
           lastAbsMoveAt.current = now;
           send("input:mouse_abs_move", { x: pt.x, y: pt.y });
         }
-      }
-    } else if (activeTouches.current.size >= 2 && mouseMode !== "off") {
-      gestureStart.current.moved = true;
-      const scrollDelta = rotated90 ? -dx : dy;
-      scrollRemainder.current += scrollDelta * 6;
-      const sendScroll = Math.trunc(scrollRemainder.current);
-      if (Math.abs(sendScroll) >= 30) {
-        scrollRemainder.current -= sendScroll;
-        send("input:scroll", { dy: sendScroll });
       }
     }
   };
@@ -1015,14 +1112,32 @@ export function ScreenView({
       send("input:mouse_click", { button: "right" });
       return;
     }
-    if (activeTouches.current.size > 0 || gestureStart.current.longFired) return;
+    if (activeTouches.current.size > 0) {
+      lastScrollCentroidRef.current = computeCentroid();
+      return;
+    }
+
+    lastScrollCentroidRef.current = null;
+    scrollRemainder.current = 0;
+
+    if (tapDragActiveRef.current) {
+      tapDragActiveRef.current = false;
+      lastTapRef.current = 0;
+      send("input:mouse_up", { button: "left" });
+      hadMultiTouchRef.current = false;
+      return;
+    }
+
+    const wasMulti = hadMultiTouchRef.current;
+    hadMultiTouchRef.current = false;
+    if (wasMulti || gestureStart.current.longFired || dragLockRef.current) return;
 
     if (!gestureStart.current.moved && Date.now() - gestureStart.current.time < 320) {
       const now = Date.now();
       const isDouble = now - lastTapRef.current < 260;
       lastTapRef.current = now;
       if (mouseMode === "pad") {
-        send("input:mouse_click", { button: "left", double: isDouble });
+        send("input:mouse_click", { button: "left" });
       } else {
         const pt = mapNormAndAbs(e.clientX, e.clientY);
         send("input:mouse_click_at", { x: pt.x, y: pt.y, button: "left", double: isDouble });
@@ -1302,40 +1417,101 @@ export function ScreenView({
     </div>
   );
 
-  const mouseButtonsRow = mouseMode !== "off" && (
-    <div className="grid grid-cols-5 gap-2">
+  const volumeBar = (
+    <div className="flex items-center gap-2.5 px-3 py-1 rounded-2xl bg-black/55 border border-white/10 backdrop-blur-sm">
       <button
         type="button"
-        onClick={() => send("input:mouse_click", { button: "left" })}
-        className="min-h-[44px] rounded-xl bg-[#0C0C0D]/90 border border-white/10 text-xs"
+        aria-label={t.masterVolume}
+        aria-pressed={masterMuted}
+        onClick={() => {
+          resetHudAutoHide();
+          send("audio:master_mute", { muted: !masterMuted });
+        }}
+        className={`min-w-[38px] min-h-[38px] rounded-xl flex items-center justify-center shrink-0 cursor-pointer ${
+          masterMuted ? "bg-rose-950/50 text-rose-300" : "bg-white/10 text-slate-100"
+        }`}
+      >
+        {masterMuted ? (
+          <SpeakerSlash size={17} aria-hidden="true" />
+        ) : (
+          <SpeakerHigh size={17} aria-hidden="true" />
+        )}
+      </button>
+      <input
+        type="range"
+        aria-label={t.masterVolume}
+        min={0}
+        max={1}
+        step={0.02}
+        value={masterVolume}
+        onChange={(e) => {
+          resetHudAutoHide();
+          send("audio:master_volume", { value: Number(e.target.value) });
+        }}
+        style={{ "--range-pct": `${volPct}%` } as CSSProperties}
+        className="lc-range flex-1"
+      />
+      <span className="text-xs font-semibold text-slate-200 tabular-mono w-9 text-right shrink-0">
+        {Math.round(volPct)}%
+      </span>
+    </div>
+  );
+
+  const mouseButtonsRow = mouseMode !== "off" && (
+    <div className="grid grid-cols-3 gap-2">
+      <button
+        type="button"
+        onClick={() => {
+          if (dragLockRef.current || tapDragActiveRef.current) {
+            releaseScreenDrag();
+            return;
+          }
+          send("input:mouse_click", { button: "left" });
+        }}
+        className="min-h-[44px] rounded-xl bg-[#0C0C0D]/90 border border-white/10 text-xs font-medium text-slate-100"
       >
         {t.leftClick}
       </button>
       <button
         type="button"
+        aria-pressed={dragLock}
+        onClick={toggleScreenDragLock}
+        className={`min-h-[44px] rounded-xl border text-xs font-medium flex items-center justify-center gap-1.5 ${
+          dragLock
+            ? "bg-[#E11D48] border-[#E11D48] text-white"
+            : "bg-[#0C0C0D]/90 border-white/10 text-slate-100"
+        }`}
+      >
+        <HandGrabbing size={15} aria-hidden="true" /> {t.drag}
+      </button>
+      <button
+        type="button"
         onClick={() => send("input:mouse_click", { button: "right" })}
-        className="min-h-[44px] rounded-xl bg-[#0C0C0D]/90 border border-white/10 text-xs"
+        className="min-h-[44px] rounded-xl bg-[#0C0C0D]/90 border border-white/10 text-xs font-medium text-slate-100"
       >
         {t.rightClick}
       </button>
       <button
         type="button"
-        onClick={() => send("input:mouse_click", { button: "left", double: true })}
-        className="min-h-[44px] rounded-xl bg-[#0C0C0D]/90 border border-white/10 text-xs"
+        onClick={() => {
+          if (dragLockRef.current || tapDragActiveRef.current) releaseScreenDrag();
+          send("input:mouse_click", { button: "left", double: true });
+        }}
+        className="min-h-[44px] rounded-xl bg-[#0C0C0D]/90 border border-white/10 text-xs font-medium text-slate-100"
       >
         {t.screenDoubleClick}
       </button>
       <button
         type="button"
         onClick={() => send("input:scroll", { dy: 240 })}
-        className="min-h-[44px] rounded-xl bg-[#181818]/90 text-xs"
+        className="min-h-[44px] rounded-xl bg-[#181818]/90 border border-white/10 text-xs font-medium text-slate-100"
       >
         Scroll ↑
       </button>
       <button
         type="button"
         onClick={() => send("input:scroll", { dy: -240 })}
-        className="min-h-[44px] rounded-xl bg-[#181818]/90 text-xs"
+        className="min-h-[44px] rounded-xl bg-[#181818]/90 border border-white/10 text-xs font-medium text-slate-100"
       >
         Scroll ↓
       </button>
@@ -1525,6 +1701,7 @@ export function ScreenView({
           </div>
 
           {unifiedSettingsSheet}
+          {volumeBar}
           {mouseButtonsRow}
           <LiveKeyboardInput send={send} locale={locale} showQuickKeys />
         </>
@@ -1665,6 +1842,7 @@ export function ScreenView({
               {/* Bottom Gradient Scrim Bar */}
               <div className="cinema-scrim-bottom fixed bottom-0 inset-x-0 z-40 px-4 pt-10 pb-3 safe-bottom flex flex-col gap-2">
                 {showFsKeyboard && <LiveKeyboardInput send={send} locale={locale} showQuickKeys={false} />}
+                {volumeBar}
                 {mouseButtonsRow}
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">

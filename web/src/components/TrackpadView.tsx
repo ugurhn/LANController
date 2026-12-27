@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { LiveKeyboardInput } from "./LiveKeyboardInput";
 import {
   ArrowDown,
@@ -8,12 +8,19 @@ import {
   ArrowsClockwise,
   ClipboardText,
   Crosshair,
+  HandGrabbing,
   MagnifyingGlassPlus,
   PaperPlaneRight,
   Trash,
 } from "@phosphor-icons/react";
 import { getDict, type Locale } from "../i18n";
 import type { WindowInfo } from "../types/protocol";
+
+function pointerCentroidY(map: Map<number, { x: number; y: number }>): number {
+  let sum = 0;
+  for (const pt of map.values()) sum += pt.y;
+  return map.size > 0 ? sum / map.size : 0;
+}
 
 export function TrackpadView({
   token,
@@ -37,15 +44,48 @@ export function TrackpadView({
   const t = getDict(locale);
   const [sniper, setSniper] = useState(false);
   const [dragLock, setDragLock] = useState(false);
+  const [tapDragging, setTapDragging] = useState(false);
   const [text, setText] = useState("");
   const [targetHwnd, setTargetHwnd] = useState<number | null>(null);
   const [loupeUrl, setLoupeUrl] = useState<string | null>(null);
 
+  const dragLockRef = useRef(false);
+  const tapDragActiveRef = useRef(false);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const hadMultiTouch = useRef(false);
   const movedDist = useRef(0);
+  const pointerDownAt = useRef(0);
+  const lastTapAt = useRef(0);
+  const lastScrollCentroidY = useRef<number | null>(null);
+  const scrollRemainder = useRef(0);
   const pendingMove = useRef({ dx: 0, dy: 0 });
   const rafId = useRef<number | null>(null);
+
+  const isDragging = dragLock || tapDragging;
+
+  const releaseAllHeldButtons = useCallback(() => {
+    if (tapDragActiveRef.current) {
+      tapDragActiveRef.current = false;
+      setTapDragging(false);
+      send("input:mouse_up", { button: "left" });
+    }
+    if (dragLockRef.current) {
+      dragLockRef.current = false;
+      setDragLock(false);
+      send("input:mouse_up", { button: "left" });
+    }
+  }, [send]);
+
+  const toggleDragLock = useCallback(() => {
+    if (tapDragActiveRef.current) {
+      tapDragActiveRef.current = false;
+      setTapDragging(false);
+    }
+    const next = !dragLockRef.current;
+    dragLockRef.current = next;
+    setDragLock(next);
+    send(next ? "input:mouse_down" : "input:mouse_up", { button: "left" });
+  }, [send]);
 
   useEffect(() => {
     send("system:windows_list");
@@ -57,14 +97,33 @@ export function TrackpadView({
     }
   }, [clipboardText]);
 
+  // Always cancel pending RAF and release held left button on unmount / tab switch / backgrounding
+  useEffect(() => {
+    const onHidden = () => {
+      if (document.visibilityState === "hidden") releaseAllHeldButtons();
+    };
+    const onPageHide = () => releaseAllHeldButtons();
+    document.addEventListener("visibilitychange", onHidden);
+    window.addEventListener("pagehide", onPageHide);
+    return () => {
+      document.removeEventListener("visibilitychange", onHidden);
+      window.removeEventListener("pagehide", onPageHide);
+      if (rafId.current !== null) {
+        cancelAnimationFrame(rafId.current);
+        rafId.current = null;
+      }
+      releaseAllHeldButtons();
+    };
+  }, [releaseAllHeldButtons]);
+
   const flushMove = () => {
     rafId.current = null;
-    if (pendingMove.current.dx !== 0 || pendingMove.current.dy !== 0) {
-      send("input:mouse_move", {
-        dx: Math.round(pendingMove.current.dx),
-        dy: Math.round(pendingMove.current.dy),
-      });
-      pendingMove.current = { dx: 0, dy: 0 };
+    const sendX = Math.trunc(pendingMove.current.dx);
+    const sendY = Math.trunc(pendingMove.current.dy);
+    if (sendX !== 0 || sendY !== 0) {
+      pendingMove.current.dx -= sendX;
+      pendingMove.current.dy -= sendY;
+      send("input:mouse_move", { dx: sendX, dy: sendY });
     }
   };
 
@@ -79,6 +138,14 @@ export function TrackpadView({
     if (!text) return;
     send("input:paste_prompt", { text, hwnd: targetHwnd, submit });
     setText("");
+  };
+
+  const handleLeftClickBtn = () => {
+    if (dragLockRef.current || tapDragActiveRef.current) {
+      releaseAllHeldButtons();
+      return;
+    }
+    send("input:mouse_click", { button: "left" });
   };
 
   return (
@@ -118,10 +185,37 @@ export function TrackpadView({
 
       <div
         onPointerDown={(e) => {
-          e.currentTarget.setPointerCapture(e.pointerId);
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore iOS WebKit capture quirks
+          }
           pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-          if (pointers.current.size > 1) hadMultiTouch.current = true;
-          if (pointers.current.size === 1) movedDist.current = 0;
+
+          if (pointers.current.size > 1) {
+            hadMultiTouch.current = true;
+            lastScrollCentroidY.current = pointerCentroidY(pointers.current);
+            scrollRemainder.current = 0;
+            if (tapDragActiveRef.current) {
+              tapDragActiveRef.current = false;
+              setTapDragging(false);
+              send("input:mouse_up", { button: "left" });
+            }
+            return;
+          }
+
+          movedDist.current = 0;
+          pointerDownAt.current = Date.now();
+          lastScrollCentroidY.current = null;
+          scrollRemainder.current = 0;
+
+          // Double-tap and hold to drag (classic laptop trackpad gesture)
+          if (!dragLockRef.current && pointerDownAt.current - lastTapAt.current < 280) {
+            lastTapAt.current = 0;
+            tapDragActiveRef.current = true;
+            setTapDragging(true);
+            send("input:mouse_down", { button: "left" });
+          }
         }}
         onPointerMove={(e) => {
           const prev = pointers.current.get(e.pointerId);
@@ -132,11 +226,21 @@ export function TrackpadView({
           movedDist.current += Math.hypot(rawDx, rawDy);
 
           if (pointers.current.size >= 2) {
-            if (Math.abs(rawDy) >= 1.5) {
-              send("input:scroll", { dy: Math.round(rawDy * -8) });
+            const centroidY = pointerCentroidY(pointers.current);
+            if (lastScrollCentroidY.current !== null) {
+              const deltaY = centroidY - lastScrollCentroidY.current;
+              scrollRemainder.current += deltaY * 6;
+              const sendScroll = Math.trunc(scrollRemainder.current);
+              if (Math.abs(sendScroll) >= 30) {
+                scrollRemainder.current -= sendScroll;
+                send("input:scroll", { dy: sendScroll });
+              }
             }
+            lastScrollCentroidY.current = centroidY;
             return;
           }
+
+          if (hadMultiTouch.current) return;
 
           const mult = sniper ? Math.max(0.25, sensitivity * 0.25) : sensitivity;
           pendingMove.current.dx += rawDx * mult;
@@ -144,37 +248,103 @@ export function TrackpadView({
           if (!rafId.current) rafId.current = requestAnimationFrame(flushMove);
         }}
         onPointerUp={(e) => {
-          const wasSingleTap = pointers.current.size === 1 && !hadMultiTouch.current && movedDist.current < 6;
+          const countBefore = pointers.current.size;
           pointers.current.delete(e.pointerId);
-          if (pointers.current.size === 0) hadMultiTouch.current = false;
-          if (wasSingleTap) send("input:mouse_click", { button: "left" });
+
+          if (pointers.current.size > 0) {
+            lastScrollCentroidY.current = pointerCentroidY(pointers.current);
+            return;
+          }
+
+          if (rafId.current !== null) {
+            cancelAnimationFrame(rafId.current);
+            flushMove();
+          }
+
+          const wasTapDrag = tapDragActiveRef.current;
+          if (wasTapDrag) {
+            tapDragActiveRef.current = false;
+            setTapDragging(false);
+            lastTapAt.current = 0;
+            send("input:mouse_up", { button: "left" });
+            hadMultiTouch.current = false;
+            lastScrollCentroidY.current = null;
+            return;
+          }
+
+          const elapsed = Date.now() - pointerDownAt.current;
+          const wasSingleTap =
+            countBefore === 1 &&
+            !hadMultiTouch.current &&
+            !dragLockRef.current &&
+            movedDist.current < 6 &&
+            elapsed < 340;
+
+          hadMultiTouch.current = false;
+          lastScrollCentroidY.current = null;
+          scrollRemainder.current = 0;
+
+          if (wasSingleTap) {
+            lastTapAt.current = Date.now();
+            send("input:mouse_click", { button: "left" });
+          } else {
+            lastTapAt.current = 0;
+          }
         }}
         onPointerCancel={(e) => {
           pointers.current.delete(e.pointerId);
-          if (pointers.current.size === 0) hadMultiTouch.current = false;
+          if (pointers.current.size === 0) {
+            if (rafId.current !== null) {
+              cancelAnimationFrame(rafId.current);
+              rafId.current = null;
+            }
+            if (tapDragActiveRef.current) {
+              tapDragActiveRef.current = false;
+              setTapDragging(false);
+              send("input:mouse_up", { button: "left" });
+            }
+            hadMultiTouch.current = false;
+            lastScrollCentroidY.current = null;
+            scrollRemainder.current = 0;
+            lastTapAt.current = 0;
+          }
         }}
         className={`h-48 rounded-3xl lc-trackpad-surface border touch-none flex flex-col items-center justify-center gap-1.5 px-4 text-center ${
-          sniper ? "border-[#E11D48]/65 shadow-[inset_0_0_32px_rgba(225,29,72,0.12)]" : "border-white/10"
+          isDragging || sniper
+            ? "border-[#E11D48]/65 shadow-[inset_0_0_32px_rgba(225,29,72,0.14)]"
+            : "border-white/10"
         }`}
       >
-        <span className={`text-xs font-semibold tracking-wider ${sniper ? "text-rose-300" : "text-slate-300"}`}>
+        <span className={`text-xs font-semibold tracking-wider ${isDragging || sniper ? "text-rose-300" : "text-slate-300"}`}>
           TRACKPAD ({sniper ? t.trackpadPrecision : t.trackpadNormal})
         </span>
         <span className="text-[11px] text-slate-400">{t.trackpadHint}</span>
-        {dragLock && (
+        {isDragging && (
           <span className="mt-1 px-2.5 py-0.5 rounded-full bg-[#E11D48]/20 border border-[#E11D48]/50 text-[10px] font-semibold text-rose-200 uppercase tracking-wider">
             {t.drag}
           </span>
         )}
       </div>
 
-      <div className="grid grid-cols-4 gap-2">
+      <div className="grid grid-cols-3 gap-2">
         <button
           type="button"
-          onClick={() => send("input:mouse_click", { button: "left" })}
+          onClick={handleLeftClickBtn}
           className="min-h-[44px] rounded-xl lc-card text-xs font-medium text-slate-200 active:bg-[#161618]"
         >
           {t.leftClick}
+        </button>
+        <button
+          type="button"
+          aria-pressed={isDragging}
+          onClick={toggleDragLock}
+          className={`min-h-[44px] rounded-xl flex items-center justify-center gap-1.5 text-xs font-medium border ${
+            isDragging
+              ? "bg-[#E11D48] border-[#E11D48] text-white"
+              : "bg-[#0C0C0E] border-white/10 text-slate-200 active:bg-[#161618]"
+          }`}
+        >
+          <HandGrabbing size={16} aria-hidden="true" /> {t.drag}
         </button>
         <button
           type="button"
@@ -183,6 +353,9 @@ export function TrackpadView({
         >
           {t.rightClick}
         </button>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
           aria-pressed={sniper}
@@ -267,27 +440,11 @@ export function TrackpadView({
           </button>
         </div>
 
-        <div className="grid grid-cols-5 gap-2">
+        <div className="grid grid-cols-4 gap-2">
           <button type="button" aria-label="Arrow Left" onClick={() => send("input:hotkey", { keys: ["left"] })} className="min-h-[44px] rounded-xl lc-surface text-slate-200 flex items-center justify-center active:bg-[#222226]"><ArrowLeft size={16} aria-hidden="true" /></button>
           <button type="button" aria-label="Arrow Down" onClick={() => send("input:hotkey", { keys: ["down"] })} className="min-h-[44px] rounded-xl lc-surface text-slate-200 flex items-center justify-center active:bg-[#222226]"><ArrowDown size={16} aria-hidden="true" /></button>
           <button type="button" aria-label="Arrow Up" onClick={() => send("input:hotkey", { keys: ["up"] })} className="min-h-[44px] rounded-xl lc-surface text-slate-200 flex items-center justify-center active:bg-[#222226]"><ArrowUp size={16} aria-hidden="true" /></button>
           <button type="button" aria-label="Arrow Right" onClick={() => send("input:hotkey", { keys: ["right"] })} className="min-h-[44px] rounded-xl lc-surface text-slate-200 flex items-center justify-center active:bg-[#222226]"><ArrowRight size={16} aria-hidden="true" /></button>
-          <button
-            type="button"
-            aria-pressed={dragLock}
-            onClick={() => {
-              const next = !dragLock;
-              setDragLock(next);
-              send(next ? "input:mouse_down" : "input:mouse_up", { button: "left" });
-            }}
-            className={`min-h-[44px] rounded-xl text-[11px] font-medium border ${
-              dragLock
-                ? "bg-[#E11D48] border-[#E11D48] text-white"
-                : "bg-[#161618] border-white/10 text-slate-200 active:bg-[#222226]"
-            }`}
-          >
-            {t.drag}
-          </button>
         </div>
 
         <div className="grid grid-cols-4 gap-2">
