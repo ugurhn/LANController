@@ -157,4 +157,6 @@ export const ru: TranslationDict = {
   qualityLabel: "Качество",
   captionsOn: "Субтитры (Вкл)",
   captionsOff: "Субтитры (Выкл)",
+  expandTrackpad: "Развернуть трекпад",
+  exitExpandTrackpad: "Выйти из полного экрана",
 };

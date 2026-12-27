@@ -157,4 +157,6 @@ export const tr: TranslationDict = {
   qualityLabel: "Kalite",
   captionsOn: "Altyazı (Açık)",
   captionsOff: "Altyazı (Kapalı)",
+  expandTrackpad: "Trackpad'i Büyüt",
+  exitExpandTrackpad: "Tam Ekrandan Çık",
 };

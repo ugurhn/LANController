@@ -155,6 +155,8 @@ export const en = {
   qualityLabel: "Quality",
   captionsOn: "Captions (On)",
   captionsOff: "Captions (Off)",
+  expandTrackpad: "Expand Trackpad",
+  exitExpandTrackpad: "Exit Fullscreen",
 } as const;
 
 export type TranslationKey = keyof typeof en;

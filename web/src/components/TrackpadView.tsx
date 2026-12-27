@@ -6,9 +6,12 @@ import {
   ArrowRight,
   ArrowUp,
   ArrowsClockwise,
+  ArrowsIn,
+  ArrowsOut,
   ClipboardText,
   Crosshair,
   HandGrabbing,
+  Keyboard,
   MagnifyingGlassPlus,
   PaperPlaneRight,
   Trash,
@@ -48,6 +51,8 @@ export function TrackpadView({
   const [text, setText] = useState("");
   const [targetHwnd, setTargetHwnd] = useState<number | null>(null);
   const [loupeUrl, setLoupeUrl] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [showFsKeyboard, setShowFsKeyboard] = useState(false);
 
   const dragLockRef = useRef(false);
   const tapDragActiveRef = useRef(false);
@@ -148,6 +153,297 @@ export function TrackpadView({
     send("input:mouse_click", { button: "left" });
   };
 
+  const trackpadSurface = (
+    <div
+      onPointerDown={(e) => {
+        try {
+          e.currentTarget.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore iOS WebKit capture quirks
+        }
+        pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+        if (pointers.current.size > 1) {
+          hadMultiTouch.current = true;
+          lastScrollCentroidY.current = pointerCentroidY(pointers.current);
+          scrollRemainder.current = 0;
+          if (tapDragActiveRef.current) {
+            tapDragActiveRef.current = false;
+            setTapDragging(false);
+            send("input:mouse_up", { button: "left" });
+          }
+          return;
+        }
+
+        movedDist.current = 0;
+        pointerDownAt.current = Date.now();
+        lastScrollCentroidY.current = null;
+        scrollRemainder.current = 0;
+
+        // Double-tap and hold to drag (classic laptop trackpad gesture)
+        if (!dragLockRef.current && pointerDownAt.current - lastTapAt.current < 280) {
+          lastTapAt.current = 0;
+          tapDragActiveRef.current = true;
+          setTapDragging(true);
+          send("input:mouse_down", { button: "left" });
+        }
+      }}
+      onPointerMove={(e) => {
+        const prev = pointers.current.get(e.pointerId);
+        if (!prev) return;
+        const rawDx = e.clientX - prev.x;
+        const rawDy = e.clientY - prev.y;
+        pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        movedDist.current += Math.hypot(rawDx, rawDy);
+
+        if (pointers.current.size >= 2) {
+          const centroidY = pointerCentroidY(pointers.current);
+          if (lastScrollCentroidY.current !== null) {
+            const deltaY = centroidY - lastScrollCentroidY.current;
+            scrollRemainder.current += deltaY * 6;
+            const sendScroll = Math.trunc(scrollRemainder.current);
+            if (Math.abs(sendScroll) >= 30) {
+              scrollRemainder.current -= sendScroll;
+              send("input:scroll", { dy: sendScroll });
+            }
+          }
+          lastScrollCentroidY.current = centroidY;
+          return;
+        }
+
+        if (hadMultiTouch.current) return;
+
+        const mult = sniper ? Math.max(0.25, sensitivity * 0.25) : sensitivity;
+        pendingMove.current.dx += rawDx * mult;
+        pendingMove.current.dy += rawDy * mult;
+        if (!rafId.current) rafId.current = requestAnimationFrame(flushMove);
+      }}
+      onPointerUp={(e) => {
+        const countBefore = pointers.current.size;
+        pointers.current.delete(e.pointerId);
+
+        if (pointers.current.size > 0) {
+          lastScrollCentroidY.current = pointerCentroidY(pointers.current);
+          return;
+        }
+
+        if (rafId.current !== null) {
+          cancelAnimationFrame(rafId.current);
+          flushMove();
+        }
+
+        const wasTapDrag = tapDragActiveRef.current;
+        if (wasTapDrag) {
+          tapDragActiveRef.current = false;
+          setTapDragging(false);
+          lastTapAt.current = 0;
+          send("input:mouse_up", { button: "left" });
+          hadMultiTouch.current = false;
+          lastScrollCentroidY.current = null;
+          return;
+        }
+
+        const elapsed = Date.now() - pointerDownAt.current;
+        const wasSingleTap =
+          countBefore === 1 &&
+          !hadMultiTouch.current &&
+          !dragLockRef.current &&
+          movedDist.current < 6 &&
+          elapsed < 340;
+
+        hadMultiTouch.current = false;
+        lastScrollCentroidY.current = null;
+        scrollRemainder.current = 0;
+
+        if (wasSingleTap) {
+          lastTapAt.current = Date.now();
+          send("input:mouse_click", { button: "left" });
+        } else {
+          lastTapAt.current = 0;
+        }
+      }}
+      onPointerCancel={(e) => {
+        pointers.current.delete(e.pointerId);
+        if (pointers.current.size === 0) {
+          if (rafId.current !== null) {
+            cancelAnimationFrame(rafId.current);
+            rafId.current = null;
+          }
+          if (tapDragActiveRef.current) {
+            tapDragActiveRef.current = false;
+            setTapDragging(false);
+            send("input:mouse_up", { button: "left" });
+          }
+          hadMultiTouch.current = false;
+          lastScrollCentroidY.current = null;
+          scrollRemainder.current = 0;
+          lastTapAt.current = 0;
+        }
+      }}
+      className={`relative rounded-3xl lc-trackpad-surface border touch-none flex flex-col items-center justify-center gap-1.5 px-4 text-center select-none ${
+        expanded ? "flex-1 min-h-0" : "h-48"
+      } ${
+        isDragging || sniper
+          ? "border-[#E11D48]/65 shadow-[inset_0_0_32px_rgba(225,29,72,0.14)]"
+          : "border-white/10"
+      }`}
+    >
+      {!expanded && (
+        <button
+          type="button"
+          aria-label={t.expandTrackpad}
+          onPointerDown={(e) => e.stopPropagation()}
+          onPointerUp={(e) => e.stopPropagation()}
+          onClick={(e) => {
+            e.stopPropagation();
+            setExpanded(true);
+          }}
+          className="absolute top-2.5 right-2.5 min-w-[40px] min-h-[40px] rounded-xl bg-black/55 border border-white/12 text-slate-200 flex items-center justify-center active:bg-[#222226]"
+        >
+          <ArrowsOut size={17} aria-hidden="true" />
+        </button>
+      )}
+      <span className={`text-xs font-semibold tracking-wider ${isDragging || sniper ? "text-rose-300" : "text-slate-300"}`}>
+        TRACKPAD ({sniper ? t.trackpadPrecision : t.trackpadNormal})
+      </span>
+      <span className="text-[11px] text-slate-400">{t.trackpadHint}</span>
+      {isDragging && (
+        <span className="mt-1 px-2.5 py-0.5 rounded-full bg-[#E11D48]/20 border border-[#E11D48]/50 text-[10px] font-semibold text-rose-200 uppercase tracking-wider">
+          {t.drag}
+        </span>
+      )}
+    </div>
+  );
+
+  const loupeModal = loupeUrl && (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={t.loupe}
+      className="fixed inset-0 z-[60] bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center gap-4 p-6"
+      onClick={() => setLoupeUrl(null)}
+    >
+      <img
+        src={loupeUrl}
+        alt="Cursor Loupe"
+        onClick={(e) => e.stopPropagation()}
+        className="w-64 h-64 rounded-2xl border border-[#E11D48]/60 shadow-2xl"
+      />
+      <div className="flex gap-3">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            openLoupe();
+          }}
+          className="min-h-[44px] px-5 rounded-xl lc-surface text-xs font-semibold text-slate-100 active:bg-[#222226]"
+        >
+          {t.refresh}
+        </button>
+        <button
+          type="button"
+          onClick={() => setLoupeUrl(null)}
+          className="min-h-[44px] px-5 rounded-xl bg-[#E11D48] hover:bg-[#be123c] text-white text-xs font-semibold"
+        >
+          {t.close}
+        </button>
+      </div>
+    </div>
+  );
+
+  if (expanded) {
+    return (
+      <div className="fixed inset-0 z-50 bg-black flex flex-col safe-top safe-bottom p-3 gap-2.5 select-none">
+        <div className="flex items-center justify-between gap-2 shrink-0">
+          <button
+            type="button"
+            aria-label={t.exitExpandTrackpad}
+            onClick={() => {
+              setShowFsKeyboard(false);
+              setExpanded(false);
+            }}
+            className="min-h-[42px] px-3.5 rounded-xl lc-surface text-xs font-medium text-slate-100 flex items-center gap-1.5 active:bg-[#222226]"
+          >
+            <ArrowsIn size={17} aria-hidden="true" />
+            <span>{t.exitExpandTrackpad}</span>
+          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              aria-label={t.sniper}
+              aria-pressed={sniper}
+              onClick={() => setSniper((v) => !v)}
+              className={`min-w-[42px] min-h-[42px] rounded-xl flex items-center justify-center border ${
+                sniper
+                  ? "bg-[#E11D48] border-[#E11D48] text-white"
+                  : "bg-[#161618] border-white/10 text-slate-200 active:bg-[#222226]"
+              }`}
+            >
+              <Crosshair size={17} aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              aria-label={t.loupe}
+              onClick={openLoupe}
+              className="min-w-[42px] min-h-[42px] rounded-xl lc-surface text-slate-200 flex items-center justify-center active:bg-[#222226]"
+            >
+              <MagnifyingGlassPlus size={17} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        {trackpadSurface}
+
+        <div className="flex flex-col gap-2 shrink-0">
+          {showFsKeyboard && <LiveKeyboardInput send={send} locale={locale} showQuickKeys />}
+          <div className="grid grid-cols-[1fr_0.9fr_1fr_auto] gap-2">
+            <button
+              type="button"
+              onClick={handleLeftClickBtn}
+              className="min-h-[48px] rounded-xl lc-card text-xs font-semibold text-slate-100 active:bg-[#161618]"
+            >
+              {t.leftClick}
+            </button>
+            <button
+              type="button"
+              aria-pressed={isDragging}
+              onClick={toggleDragLock}
+              className={`min-h-[48px] rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold border ${
+                isDragging
+                  ? "bg-[#E11D48] border-[#E11D48] text-white"
+                  : "bg-[#0C0C0E] border-white/10 text-slate-100 active:bg-[#161618]"
+              }`}
+            >
+              <HandGrabbing size={16} aria-hidden="true" /> {t.drag}
+            </button>
+            <button
+              type="button"
+              onClick={() => send("input:mouse_click", { button: "right" })}
+              className="min-h-[48px] rounded-xl lc-card text-xs font-semibold text-slate-100 active:bg-[#161618]"
+            >
+              {t.rightClick}
+            </button>
+            <button
+              type="button"
+              aria-label={t.liveKeyboardLabel}
+              aria-pressed={showFsKeyboard}
+              onClick={() => setShowFsKeyboard((v) => !v)}
+              className={`min-w-[48px] min-h-[48px] rounded-xl flex items-center justify-center border ${
+                showFsKeyboard
+                  ? "bg-[#E11D48] border-[#E11D48] text-white"
+                  : "bg-[#161618] border-white/10 text-slate-100 active:bg-[#222226]"
+              }`}
+            >
+              <Keyboard size={20} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+
+        {loupeModal}
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-3.5">
       <div className="flex items-center gap-2 overflow-x-auto lc-scroll-hidden pb-0.5">
@@ -183,148 +479,7 @@ export function TrackpadView({
         })}
       </div>
 
-      <div
-        onPointerDown={(e) => {
-          try {
-            e.currentTarget.setPointerCapture(e.pointerId);
-          } catch {
-            // ignore iOS WebKit capture quirks
-          }
-          pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-
-          if (pointers.current.size > 1) {
-            hadMultiTouch.current = true;
-            lastScrollCentroidY.current = pointerCentroidY(pointers.current);
-            scrollRemainder.current = 0;
-            if (tapDragActiveRef.current) {
-              tapDragActiveRef.current = false;
-              setTapDragging(false);
-              send("input:mouse_up", { button: "left" });
-            }
-            return;
-          }
-
-          movedDist.current = 0;
-          pointerDownAt.current = Date.now();
-          lastScrollCentroidY.current = null;
-          scrollRemainder.current = 0;
-
-          // Double-tap and hold to drag (classic laptop trackpad gesture)
-          if (!dragLockRef.current && pointerDownAt.current - lastTapAt.current < 280) {
-            lastTapAt.current = 0;
-            tapDragActiveRef.current = true;
-            setTapDragging(true);
-            send("input:mouse_down", { button: "left" });
-          }
-        }}
-        onPointerMove={(e) => {
-          const prev = pointers.current.get(e.pointerId);
-          if (!prev) return;
-          const rawDx = e.clientX - prev.x;
-          const rawDy = e.clientY - prev.y;
-          pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
-          movedDist.current += Math.hypot(rawDx, rawDy);
-
-          if (pointers.current.size >= 2) {
-            const centroidY = pointerCentroidY(pointers.current);
-            if (lastScrollCentroidY.current !== null) {
-              const deltaY = centroidY - lastScrollCentroidY.current;
-              scrollRemainder.current += deltaY * 6;
-              const sendScroll = Math.trunc(scrollRemainder.current);
-              if (Math.abs(sendScroll) >= 30) {
-                scrollRemainder.current -= sendScroll;
-                send("input:scroll", { dy: sendScroll });
-              }
-            }
-            lastScrollCentroidY.current = centroidY;
-            return;
-          }
-
-          if (hadMultiTouch.current) return;
-
-          const mult = sniper ? Math.max(0.25, sensitivity * 0.25) : sensitivity;
-          pendingMove.current.dx += rawDx * mult;
-          pendingMove.current.dy += rawDy * mult;
-          if (!rafId.current) rafId.current = requestAnimationFrame(flushMove);
-        }}
-        onPointerUp={(e) => {
-          const countBefore = pointers.current.size;
-          pointers.current.delete(e.pointerId);
-
-          if (pointers.current.size > 0) {
-            lastScrollCentroidY.current = pointerCentroidY(pointers.current);
-            return;
-          }
-
-          if (rafId.current !== null) {
-            cancelAnimationFrame(rafId.current);
-            flushMove();
-          }
-
-          const wasTapDrag = tapDragActiveRef.current;
-          if (wasTapDrag) {
-            tapDragActiveRef.current = false;
-            setTapDragging(false);
-            lastTapAt.current = 0;
-            send("input:mouse_up", { button: "left" });
-            hadMultiTouch.current = false;
-            lastScrollCentroidY.current = null;
-            return;
-          }
-
-          const elapsed = Date.now() - pointerDownAt.current;
-          const wasSingleTap =
-            countBefore === 1 &&
-            !hadMultiTouch.current &&
-            !dragLockRef.current &&
-            movedDist.current < 6 &&
-            elapsed < 340;
-
-          hadMultiTouch.current = false;
-          lastScrollCentroidY.current = null;
-          scrollRemainder.current = 0;
-
-          if (wasSingleTap) {
-            lastTapAt.current = Date.now();
-            send("input:mouse_click", { button: "left" });
-          } else {
-            lastTapAt.current = 0;
-          }
-        }}
-        onPointerCancel={(e) => {
-          pointers.current.delete(e.pointerId);
-          if (pointers.current.size === 0) {
-            if (rafId.current !== null) {
-              cancelAnimationFrame(rafId.current);
-              rafId.current = null;
-            }
-            if (tapDragActiveRef.current) {
-              tapDragActiveRef.current = false;
-              setTapDragging(false);
-              send("input:mouse_up", { button: "left" });
-            }
-            hadMultiTouch.current = false;
-            lastScrollCentroidY.current = null;
-            scrollRemainder.current = 0;
-            lastTapAt.current = 0;
-          }
-        }}
-        className={`h-48 rounded-3xl lc-trackpad-surface border touch-none flex flex-col items-center justify-center gap-1.5 px-4 text-center ${
-          isDragging || sniper
-            ? "border-[#E11D48]/65 shadow-[inset_0_0_32px_rgba(225,29,72,0.14)]"
-            : "border-white/10"
-        }`}
-      >
-        <span className={`text-xs font-semibold tracking-wider ${isDragging || sniper ? "text-rose-300" : "text-slate-300"}`}>
-          TRACKPAD ({sniper ? t.trackpadPrecision : t.trackpadNormal})
-        </span>
-        <span className="text-[11px] text-slate-400">{t.trackpadHint}</span>
-        {isDragging && (
-          <span className="mt-1 px-2.5 py-0.5 rounded-full bg-[#E11D48]/20 border border-[#E11D48]/50 text-[10px] font-semibold text-rose-200 uppercase tracking-wider">
-            {t.drag}
-          </span>
-        )}
-      </div>
+      {trackpadSurface}
 
       <div className="grid grid-cols-3 gap-2">
         <button
@@ -455,41 +610,7 @@ export function TrackpadView({
         </div>
       </section>
 
-      {loupeUrl && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={t.loupe}
-          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex flex-col items-center justify-center gap-4 p-6"
-          onClick={() => setLoupeUrl(null)}
-        >
-          <img
-            src={loupeUrl}
-            alt="Cursor Loupe"
-            onClick={(e) => e.stopPropagation()}
-            className="w-64 h-64 rounded-2xl border border-[#E11D48]/60 shadow-2xl"
-          />
-          <div className="flex gap-3">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                openLoupe();
-              }}
-              className="min-h-[44px] px-5 rounded-xl lc-surface text-xs font-semibold text-slate-100 active:bg-[#222226]"
-            >
-              {t.refresh}
-            </button>
-            <button
-              type="button"
-              onClick={() => setLoupeUrl(null)}
-              className="min-h-[44px] px-5 rounded-xl bg-[#E11D48] hover:bg-[#be123c] text-white text-xs font-semibold"
-            >
-              {t.close}
-            </button>
-          </div>
-        </div>
-      )}
+      {loupeModal}
     </div>
   );
 }

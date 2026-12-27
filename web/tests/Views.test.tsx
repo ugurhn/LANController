@@ -103,6 +103,25 @@ describe("TrackpadView, TabsView and SystemView", () => {
     expect(send).toHaveBeenCalledWith("input:mouse_up", { button: "left" });
   });
 
+  it("expands trackpad to fullscreen with bottom click, drag, and keyboard toggle controls", () => {
+    const send = vi.fn();
+    render(<TrackpadView token="tok" windows={[]} sensitivity={2.0} send={send} locale="en" />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Expand Trackpad/i }));
+    expect(screen.getByRole("button", { name: /Exit Fullscreen/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Left Click/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Right Click/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Drag$/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Live Keyboard/i }));
+    const kb = screen.getByPlaceholderText(/Live Keyboard/i);
+    fireEvent.change(kb, { target: { value: "a" } });
+    expect(send).toHaveBeenCalledWith("input:text", { text: "a" });
+
+    fireEvent.click(screen.getByRole("button", { name: /Exit Fullscreen/i }));
+    expect(screen.getByRole("button", { name: /Expand Trackpad/i })).toBeInTheDocument();
+  });
+
   it("focuses Opera on header click, switches Opera tabs, and collapses sections without duplicate Eye toggle", () => {
     const send = vi.fn();
     render(

@@ -157,4 +157,6 @@ export const ja: TranslationDict = {
   qualityLabel: "画質",
   captionsOn: "字幕 (ON)",
   captionsOff: "字幕 (OFF)",
+  expandTrackpad: "トラックパッドを拡大",
+  exitExpandTrackpad: "全画面を終了",
 };

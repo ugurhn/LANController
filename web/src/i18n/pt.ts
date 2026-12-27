@@ -157,4 +157,6 @@ export const pt: TranslationDict = {
   qualityLabel: "Qualidade",
   captionsOn: "Legendas (On)",
   captionsOff: "Legendas (Off)",
+  expandTrackpad: "Expandir trackpad",
+  exitExpandTrackpad: "Sair da tela cheia",
 };

@@ -157,4 +157,6 @@ export const es: TranslationDict = {
   qualityLabel: "Calidad",
   captionsOn: "Subtítulos (On)",
   captionsOff: "Subtítulos (Off)",
+  expandTrackpad: "Ampliar trackpad",
+  exitExpandTrackpad: "Salir de pantalla completa",
 };

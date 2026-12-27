@@ -157,4 +157,6 @@ export const de: TranslationDict = {
   qualityLabel: "Qualität",
   captionsOn: "Untertitel (An)",
   captionsOff: "Untertitel (Aus)",
+  expandTrackpad: "Trackpad vergrößern",
+  exitExpandTrackpad: "Vollbild beenden",
 };
