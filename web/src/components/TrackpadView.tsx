@@ -47,7 +47,6 @@ export function TrackpadView({
   const t = getDict(locale);
   const [sniper, setSniper] = useState(false);
   const [dragLock, setDragLock] = useState(false);
-  const [tapDragging, setTapDragging] = useState(false);
   const [text, setText] = useState("");
   const [targetHwnd, setTargetHwnd] = useState<number | null>(null);
   const [loupeUrl, setLoupeUrl] = useState<string | null>(null);
@@ -55,25 +54,18 @@ export function TrackpadView({
   const [showFsKeyboard, setShowFsKeyboard] = useState(false);
 
   const dragLockRef = useRef(false);
-  const tapDragActiveRef = useRef(false);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const hadMultiTouch = useRef(false);
   const movedDist = useRef(0);
   const pointerDownAt = useRef(0);
-  const lastTapAt = useRef(0);
   const lastScrollCentroidY = useRef<number | null>(null);
   const scrollRemainder = useRef(0);
   const pendingMove = useRef({ dx: 0, dy: 0 });
   const rafId = useRef<number | null>(null);
 
-  const isDragging = dragLock || tapDragging;
+  const isDragging = dragLock;
 
   const releaseAllHeldButtons = useCallback(() => {
-    if (tapDragActiveRef.current) {
-      tapDragActiveRef.current = false;
-      setTapDragging(false);
-      send("input:mouse_up", { button: "left" });
-    }
     if (dragLockRef.current) {
       dragLockRef.current = false;
       setDragLock(false);
@@ -82,10 +74,6 @@ export function TrackpadView({
   }, [send]);
 
   const toggleDragLock = useCallback(() => {
-    if (tapDragActiveRef.current) {
-      tapDragActiveRef.current = false;
-      setTapDragging(false);
-    }
     const next = !dragLockRef.current;
     dragLockRef.current = next;
     setDragLock(next);
@@ -146,7 +134,7 @@ export function TrackpadView({
   };
 
   const handleLeftClickBtn = () => {
-    if (dragLockRef.current || tapDragActiveRef.current) {
+    if (dragLockRef.current) {
       releaseAllHeldButtons();
       return;
     }
@@ -167,11 +155,6 @@ export function TrackpadView({
           hadMultiTouch.current = true;
           lastScrollCentroidY.current = pointerCentroidY(pointers.current);
           scrollRemainder.current = 0;
-          if (tapDragActiveRef.current) {
-            tapDragActiveRef.current = false;
-            setTapDragging(false);
-            send("input:mouse_up", { button: "left" });
-          }
           return;
         }
 
@@ -179,14 +162,6 @@ export function TrackpadView({
         pointerDownAt.current = Date.now();
         lastScrollCentroidY.current = null;
         scrollRemainder.current = 0;
-
-        // Double-tap and hold to drag (classic laptop trackpad gesture)
-        if (!dragLockRef.current && pointerDownAt.current - lastTapAt.current < 280) {
-          lastTapAt.current = 0;
-          tapDragActiveRef.current = true;
-          setTapDragging(true);
-          send("input:mouse_down", { button: "left" });
-        }
       }}
       onPointerMove={(e) => {
         const prev = pointers.current.get(e.pointerId);
@@ -232,17 +207,6 @@ export function TrackpadView({
           flushMove();
         }
 
-        const wasTapDrag = tapDragActiveRef.current;
-        if (wasTapDrag) {
-          tapDragActiveRef.current = false;
-          setTapDragging(false);
-          lastTapAt.current = 0;
-          send("input:mouse_up", { button: "left" });
-          hadMultiTouch.current = false;
-          lastScrollCentroidY.current = null;
-          return;
-        }
-
         const elapsed = Date.now() - pointerDownAt.current;
         const wasSingleTap =
           countBefore === 1 &&
@@ -256,10 +220,7 @@ export function TrackpadView({
         scrollRemainder.current = 0;
 
         if (wasSingleTap) {
-          lastTapAt.current = Date.now();
           send("input:mouse_click", { button: "left" });
-        } else {
-          lastTapAt.current = 0;
         }
       }}
       onPointerCancel={(e) => {
@@ -269,15 +230,9 @@ export function TrackpadView({
             cancelAnimationFrame(rafId.current);
             rafId.current = null;
           }
-          if (tapDragActiveRef.current) {
-            tapDragActiveRef.current = false;
-            setTapDragging(false);
-            send("input:mouse_up", { button: "left" });
-          }
           hadMultiTouch.current = false;
           lastScrollCentroidY.current = null;
           scrollRemainder.current = 0;
-          lastTapAt.current = 0;
         }
       }}
       className={`relative rounded-3xl lc-trackpad-surface border touch-none flex flex-col items-center justify-center gap-1.5 px-4 text-center select-none ${

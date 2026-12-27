@@ -82,25 +82,24 @@ describe("TrackpadView, TabsView and SystemView", () => {
     expect(send).toHaveBeenCalledWith("input:mouse_up", { button: "left" });
   });
 
-  it("supports double-tap-and-hold drag directly on trackpad", () => {
+  it("never triggers drag on rapid tap-then-move; only the explicit Drag button engages mouse_down", () => {
     const send = vi.fn();
     render(<TrackpadView token="tok" windows={[]} sensitivity={2.0} send={send} locale="en" />);
     const pad = screen.getByText(/TRACKPAD/i).parentElement!;
     pad.setPointerCapture = vi.fn();
 
-    // First quick tap
+    // Quick tap followed immediately by moving cursor must NEVER press mouse_down
     fireEvent.pointerDown(pad, { pointerId: 1, clientX: 40, clientY: 40 });
     fireEvent.pointerUp(pad, { pointerId: 1, clientX: 40, clientY: 40 });
     expect(send).toHaveBeenCalledWith("input:mouse_click", { button: "left" });
 
-    // Second touch down within 280ms engages left mouse_down, moves, and releases on lift
     send.mockClear();
     fireEvent.pointerDown(pad, { pointerId: 2, clientX: 40, clientY: 40 });
-    expect(send).toHaveBeenCalledWith("input:mouse_down", { button: "left" });
     fireEvent.pointerMove(pad, { pointerId: 2, clientX: 60, clientY: 50 });
     fireEvent.pointerUp(pad, { pointerId: 2, clientX: 60, clientY: 50 });
     expect(send).toHaveBeenCalledWith("input:mouse_move", { dx: 40, dy: 20 });
-    expect(send).toHaveBeenCalledWith("input:mouse_up", { button: "left" });
+    expect(send).not.toHaveBeenCalledWith("input:mouse_down", expect.anything());
+    expect(send).not.toHaveBeenCalledWith("input:mouse_up", expect.anything());
   });
 
   it("expands trackpad to fullscreen with bottom click, drag, and keyboard toggle controls", () => {

@@ -257,13 +257,8 @@ export function ScreenView({
   const lastAbsMoveAt = useRef(0);
   const [dragLock, setDragLock] = useState(false);
   const dragLockRef = useRef(false);
-  const tapDragActiveRef = useRef(false);
 
   const releaseScreenDrag = useCallback(() => {
-    if (tapDragActiveRef.current) {
-      tapDragActiveRef.current = false;
-      send("input:mouse_up", { button: "left" });
-    }
     if (dragLockRef.current) {
       dragLockRef.current = false;
       setDragLock(false);
@@ -272,9 +267,6 @@ export function ScreenView({
   }, [send]);
 
   const toggleScreenDragLock = useCallback(() => {
-    if (tapDragActiveRef.current) {
-      tapDragActiveRef.current = false;
-    }
     const next = !dragLockRef.current;
     dragLockRef.current = next;
     setDragLock(next);
@@ -964,12 +956,6 @@ export function ScreenView({
       lastScrollCentroidRef.current = null;
       scrollRemainder.current = 0;
 
-      if (mouseMode === "pad" && !dragLockRef.current && now - lastTapRef.current < 280) {
-        lastTapRef.current = 0;
-        tapDragActiveRef.current = true;
-        send("input:mouse_down", { button: "left" });
-        return;
-      }
       if (mouseMode === "touch" && !dragLockRef.current) {
         clearLongPress();
         longPressTimerRef.current = window.setTimeout(() => {
@@ -983,10 +969,6 @@ export function ScreenView({
       hadMultiTouchRef.current = true;
       lastScrollCentroidRef.current = computeCentroid();
       scrollRemainder.current = 0;
-      if (tapDragActiveRef.current) {
-        tapDragActiveRef.current = false;
-        send("input:mouse_up", { button: "left" });
-      }
       clearLongPress();
     }
   };
@@ -1119,14 +1101,6 @@ export function ScreenView({
 
     lastScrollCentroidRef.current = null;
     scrollRemainder.current = 0;
-
-    if (tapDragActiveRef.current) {
-      tapDragActiveRef.current = false;
-      lastTapRef.current = 0;
-      send("input:mouse_up", { button: "left" });
-      hadMultiTouchRef.current = false;
-      return;
-    }
 
     const wasMulti = hadMultiTouchRef.current;
     hadMultiTouchRef.current = false;
@@ -1462,7 +1436,7 @@ export function ScreenView({
       <button
         type="button"
         onClick={() => {
-          if (dragLockRef.current || tapDragActiveRef.current) {
+          if (dragLockRef.current) {
             releaseScreenDrag();
             return;
           }
@@ -1494,7 +1468,7 @@ export function ScreenView({
       <button
         type="button"
         onClick={() => {
-          if (dragLockRef.current || tapDragActiveRef.current) releaseScreenDrag();
+          if (dragLockRef.current) releaseScreenDrag();
           send("input:mouse_click", { button: "left", double: true });
         }}
         className="min-h-[44px] rounded-xl bg-[#0C0C0D]/90 border border-white/10 text-xs font-medium text-slate-100"
