@@ -281,16 +281,33 @@ export function App() {
                   {state.tunnelStatus}
                 </span>
               </div>
-              {state.tunnelUrl && <div className="url-line">{state.tunnelUrl}</div>}
+              {state.tunnelUrl && (
+                <div className="qr-wrap">
+                  {state.tunnelQrDataUrl && (
+                    <img className="qr-img-sm" src={state.tunnelQrDataUrl} alt="Tunnel QR" />
+                  )}
+                  <div className="qr-meta">
+                    <div className="url-line">{state.tunnelUrl}</div>
+                  </div>
+                </div>
+              )}
               {state.tunnelError && <p className="error-text">{state.tunnelError}</p>}
               <div className="row">
-                <button
-                  type="button"
-                  className={`btn ${state.tunnelEnabled ? "danger" : "primary"}`}
-                  onClick={() => void ipc("toggle_tunnel").then(() => refresh())}
-                >
-                  {state.tunnelEnabled ? t.tunnelStop : t.tunnelStart}
-                </button>
+                {(() => {
+                  const tunnelActive =
+                    state.tunnelStatus === "downloading" ||
+                    state.tunnelStatus === "starting" ||
+                    state.tunnelStatus === "running";
+                  return (
+                    <button
+                      type="button"
+                      className={`btn ${tunnelActive ? "danger" : "primary"}`}
+                      onClick={() => void ipc("toggle_tunnel").then(() => refresh())}
+                    >
+                      {tunnelActive ? t.tunnelStop : t.tunnelStart}
+                    </button>
+                  );
+                })()}
                 {state.tunnelUrl && (
                   <button type="button" className="btn" onClick={() => void copy(state.tunnelUrl!)}>
                     {t.tunnelCopy}

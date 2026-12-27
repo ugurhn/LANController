@@ -20,6 +20,27 @@ pub fn parse_trycloudflare_url(text: &str) -> Option<String> {
     re.find(text).map(|m| m.as_str().to_string())
 }
 
+pub fn is_tunnel_registered_line(text: &str) -> bool {
+    text.contains("Registered tunnel connection")
+}
+
+pub fn extract_tunnel_error_line(text: &str) -> Option<String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.contains(" ERR ")
+        || lower.starts_with("err ")
+        || lower.contains("failed to ")
+        || lower.contains("unable to ")
+        || lower.contains("error=")
+    {
+        return Some(trimmed.chars().take(240).collect());
+    }
+    None
+}
+
 pub fn find_cloudflared_binary(base_dir: &Path) -> Option<PathBuf> {
     let local = base_dir.join("bin").join("cloudflared.exe");
     if local.is_file() {
@@ -147,7 +168,14 @@ impl CloudflareTunnelManager {
 
             inner.lock().unwrap().status = "starting".to_string();
             let mut cmd = Command::new(exe);
-            cmd.args(["tunnel", "--no-autoupdate", "--url", &format!("http://127.0.0.1:{port}")])
+            cmd.args([
+                "tunnel",
+                "--no-autoupdate",
+                "--protocol",
+                "http2",
+                "--url",
+                &format!("http://127.0.0.1:{port}"),
+            ])
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .stdin(Stdio::null());
@@ -167,10 +195,12 @@ impl CloudflareTunnelManager {
             let stderr = child.stderr.take();
             let stdout = child.stdout.take();
             inner.lock().unwrap().child = Some(child);
+            let last_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
             fn scan_stream<R: std::io::Read>(
                 reader: BufReader<R>,
                 inner_ref: Arc<Mutex<TunnelInner>>,
+                last_err_ref: Arc<Mutex<Option<String>>>,
                 flag: Arc<AtomicBool>,
             ) {
                 for line in reader.lines().map_while(Result::ok) {
@@ -180,32 +210,56 @@ impl CloudflareTunnelManager {
                     if let Some(url) = parse_trycloudflare_url(&line) {
                         let mut st = inner_ref.lock().unwrap();
                         st.public_url = Some(url);
-                        st.status = "running".to_string();
+                        if st.status != "running" {
+                            st.status = "starting".to_string();
+                        }
                         st.error = None;
+                    } else if is_tunnel_registered_line(&line) {
+                        let mut st = inner_ref.lock().unwrap();
+                        if st.public_url.is_some() {
+                            st.status = "running".to_string();
+                            st.error = None;
+                        }
+                    } else if let Some(err_line) = extract_tunnel_error_line(&line) {
+                        *last_err_ref.lock().unwrap() = Some(err_line);
                     }
                 }
             }
 
             let err_handle = stderr.map(|s| {
                 let inner_c = inner.clone();
+                let err_c = last_error.clone();
                 let flag_c = stop_flag.clone();
-                thread::spawn(move || scan_stream(BufReader::new(s), inner_c, flag_c))
+                thread::spawn(move || scan_stream(BufReader::new(s), inner_c, err_c, flag_c))
             });
             if let Some(out) = stdout {
-                scan_stream(BufReader::new(out), inner.clone(), stop_flag.clone());
+                scan_stream(BufReader::new(out), inner.clone(), last_error.clone(), stop_flag.clone());
             }
             if let Some(h) = err_handle {
                 let _ = h.join();
             }
 
+            let exit_code = {
+                let mut st = inner.lock().unwrap();
+                st.child.take().and_then(|mut c| c.wait().ok()).and_then(|s| s.code())
+            };
             let mut st = inner.lock().unwrap();
-            if let Some(mut c) = st.child.take() {
-                let _ = c.wait();
-            }
             if stop_flag.load(Ordering::SeqCst) {
                 st.status = "stopped".to_string();
-            } else if st.status != "error" {
-                st.status = "stopped".to_string();
+                st.error = None;
+            } else {
+                let captured = last_error.lock().unwrap().clone();
+                if captured.is_some() || exit_code.unwrap_or(0) != 0 || st.public_url.is_none() {
+                    st.status = "error".to_string();
+                    st.error = captured.or_else(|| {
+                        Some(match exit_code {
+                            Some(code) => format!("cloudflared exited with code {code}"),
+                            None => "cloudflared exited unexpectedly".to_string(),
+                        })
+                    });
+                } else {
+                    st.status = "stopped".to_string();
+                }
             }
         });
     }

@@ -6,7 +6,10 @@ use lancontroller_core::config::{is_valid_pin_format, ServerConfig};
 use lancontroller_core::hub::ConnectionHub;
 use lancontroller_core::pairing::{build_pairing_url, generate_qr_png_bytes};
 use lancontroller_core::server::{build_router, AppState};
-use lancontroller_core::tunnel::{parse_trycloudflare_url, CloudflareTunnelManager};
+use lancontroller_core::tunnel::{
+    extract_tunnel_error_line, is_tunnel_registered_line, parse_trycloudflare_url,
+    CloudflareTunnelManager,
+};
 use serde_json::{json, Value};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -73,6 +76,10 @@ fn pairing_qr_and_tunnel_parser_work() {
         Some("https://sample-test-123.trycloudflare.com".to_string())
     );
     assert_eq!(parse_trycloudflare_url("no tunnel yet"), None);
+    assert!(is_tunnel_registered_line("2026-12-27T10:10:17Z INF Registered tunnel connection connIndex=0"));
+    assert!(!is_tunnel_registered_line("Requesting new quick Tunnel"));
+    assert!(extract_tunnel_error_line("2026-12-27T10:10:17Z ERR failed to dial edge").is_some());
+    assert!(extract_tunnel_error_line("2026-12-27T10:10:17Z INF all good").is_none());
 }
 
 #[test]

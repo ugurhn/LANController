@@ -189,6 +189,15 @@ input:focus-visible + .switch-track {
   flex-shrink: 0;
 }
 
+.qr-img-sm {
+  width: 112px;
+  height: 112px;
+  border-radius: 10px;
+  background: #fff;
+  padding: 6px;
+  flex-shrink: 0;
+}
+
 .qr-meta {
   display: flex;
   flex-direction: column;
