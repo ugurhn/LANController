@@ -56,6 +56,9 @@ export function TrackpadView({
   const dragLockRef = useRef(false);
   const pointers = useRef(new Map<number, { x: number; y: number }>());
   const hadMultiTouch = useRef(false);
+  const maxTouches = useRef(0);
+  const multiStartAt = useRef(0);
+  const multiMovedDist = useRef(0);
   const movedDist = useRef(0);
   const pointerDownAt = useRef(0);
   const lastScrollCentroidY = useRef<number | null>(null);
@@ -152,12 +155,19 @@ export function TrackpadView({
         pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
         if (pointers.current.size > 1) {
-          hadMultiTouch.current = true;
+          if (!hadMultiTouch.current) {
+            hadMultiTouch.current = true;
+            multiStartAt.current = Date.now();
+            multiMovedDist.current = 0;
+          }
+          maxTouches.current = Math.max(maxTouches.current, pointers.current.size);
           lastScrollCentroidY.current = pointerCentroidY(pointers.current);
           scrollRemainder.current = 0;
           return;
         }
 
+        maxTouches.current = 1;
+        multiMovedDist.current = 0;
         movedDist.current = 0;
         pointerDownAt.current = Date.now();
         lastScrollCentroidY.current = null;
@@ -175,11 +185,14 @@ export function TrackpadView({
           const centroidY = pointerCentroidY(pointers.current);
           if (lastScrollCentroidY.current !== null) {
             const deltaY = centroidY - lastScrollCentroidY.current;
-            scrollRemainder.current += deltaY * 6;
-            const sendScroll = Math.trunc(scrollRemainder.current);
-            if (Math.abs(sendScroll) >= 30) {
-              scrollRemainder.current -= sendScroll;
-              send("input:scroll", { dy: sendScroll });
+            multiMovedDist.current += Math.abs(deltaY);
+            if (multiMovedDist.current >= 10) {
+              scrollRemainder.current += deltaY * 6;
+              const sendScroll = Math.trunc(scrollRemainder.current);
+              if (Math.abs(sendScroll) >= 30) {
+                scrollRemainder.current -= sendScroll;
+                send("input:scroll", { dy: sendScroll });
+              }
             }
           }
           lastScrollCentroidY.current = centroidY;
@@ -208,6 +221,14 @@ export function TrackpadView({
         }
 
         const elapsed = Date.now() - pointerDownAt.current;
+        const multiElapsed = Date.now() - multiStartAt.current;
+        const wasTwoFingerTap =
+          maxTouches.current === 2 &&
+          hadMultiTouch.current &&
+          !dragLockRef.current &&
+          multiMovedDist.current < 10 &&
+          movedDist.current < 20 &&
+          multiElapsed < 280;
         const wasSingleTap =
           countBefore === 1 &&
           !hadMultiTouch.current &&
@@ -216,10 +237,14 @@ export function TrackpadView({
           elapsed < 340;
 
         hadMultiTouch.current = false;
+        maxTouches.current = 0;
+        multiMovedDist.current = 0;
         lastScrollCentroidY.current = null;
         scrollRemainder.current = 0;
 
-        if (wasSingleTap) {
+        if (wasTwoFingerTap) {
+          send("input:mouse_click", { button: "right" });
+        } else if (wasSingleTap) {
           send("input:mouse_click", { button: "left" });
         }
       }}
@@ -231,6 +256,8 @@ export function TrackpadView({
             rafId.current = null;
           }
           hadMultiTouch.current = false;
+          maxTouches.current = 0;
+          multiMovedDist.current = 0;
           lastScrollCentroidY.current = null;
           scrollRemainder.current = 0;
         }

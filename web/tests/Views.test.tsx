@@ -39,15 +39,30 @@ describe("TrackpadView, TabsView and SystemView", () => {
     expect(screen.getByPlaceholderText(/Voice dictate or type a prompt/i)).toBeInTheDocument();
   });
 
-  it("does not fire left click after two-finger interaction on trackpad", () => {
+  it("triggers right-click once on crisp two-finger tap and cancels it when scrolling", () => {
     const send = vi.fn();
     render(<TrackpadView token="tok" windows={[]} send={send} locale="en" />);
     const pad = screen.getByText(/TRACKPAD/i).parentElement!;
     pad.setPointerCapture = vi.fn();
+
+    // Crisp 2-finger tap -> exactly one right click, no left click
+    send.mockClear();
     fireEvent.pointerDown(pad, { pointerId: 1, clientX: 50, clientY: 50 });
     fireEvent.pointerDown(pad, { pointerId: 2, clientX: 70, clientY: 50 });
     fireEvent.pointerUp(pad, { pointerId: 2, clientX: 70, clientY: 50 });
     fireEvent.pointerUp(pad, { pointerId: 1, clientX: 50, clientY: 50 });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith("input:mouse_click", { button: "right" });
+
+    // 2-finger scroll (>=10px centroid movement) -> scrolls and does NOT right click
+    send.mockClear();
+    fireEvent.pointerDown(pad, { pointerId: 1, clientX: 50, clientY: 50 });
+    fireEvent.pointerDown(pad, { pointerId: 2, clientX: 70, clientY: 50 });
+    fireEvent.pointerMove(pad, { pointerId: 1, clientX: 50, clientY: 80 });
+    fireEvent.pointerMove(pad, { pointerId: 2, clientX: 70, clientY: 80 });
+    fireEvent.pointerUp(pad, { pointerId: 2, clientX: 70, clientY: 80 });
+    fireEvent.pointerUp(pad, { pointerId: 1, clientX: 50, clientY: 80 });
+    expect(send).toHaveBeenCalledWith("input:scroll", expect.anything());
     expect(send).not.toHaveBeenCalledWith("input:mouse_click", expect.anything());
   });
 

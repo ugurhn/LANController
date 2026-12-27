@@ -253,6 +253,9 @@ export function ScreenView({
   const scrollRemainder = useRef(0);
   const lastScrollCentroidRef = useRef<{ x: number; y: number } | null>(null);
   const hadMultiTouchRef = useRef(false);
+  const maxTouchesRef = useRef(0);
+  const multiStartAtRef = useRef(0);
+  const multiMovedDistRef = useRef(0);
   const padRemainder = useRef({ x: 0, y: 0 });
   const lastAbsMoveAt = useRef(0);
   const [dragLock, setDragLock] = useState(false);
@@ -953,6 +956,8 @@ export function ScreenView({
       const now = Date.now();
       gestureStart.current = { x: e.clientX, y: e.clientY, moved: false, time: now, longFired: false };
       hadMultiTouchRef.current = false;
+      maxTouchesRef.current = 1;
+      multiMovedDistRef.current = 0;
       lastScrollCentroidRef.current = null;
       scrollRemainder.current = 0;
 
@@ -966,7 +971,12 @@ export function ScreenView({
         }, 430);
       }
     } else {
-      hadMultiTouchRef.current = true;
+      if (!hadMultiTouchRef.current) {
+        hadMultiTouchRef.current = true;
+        multiStartAtRef.current = Date.now();
+        multiMovedDistRef.current = 0;
+      }
+      maxTouchesRef.current = Math.max(maxTouchesRef.current, activeTouches.current.size);
       lastScrollCentroidRef.current = computeCentroid();
       scrollRemainder.current = 0;
       clearLongPress();
@@ -982,17 +992,20 @@ export function ScreenView({
     activeTouches.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
     if (activeTouches.current.size >= 2 && mouseMode !== "off") {
-      gestureStart.current.moved = true;
       const cur = computeCentroid();
       if (lastScrollCentroidRef.current) {
         const cDx = cur.x - lastScrollCentroidRef.current.x;
         const cDy = cur.y - lastScrollCentroidRef.current.y;
-        const scrollDelta = rotated90 ? -cDx : cDy;
-        scrollRemainder.current += scrollDelta * 6;
-        const sendScroll = Math.trunc(scrollRemainder.current);
-        if (Math.abs(sendScroll) >= 30) {
-          scrollRemainder.current -= sendScroll;
-          send("input:scroll", { dy: sendScroll });
+        multiMovedDistRef.current += Math.hypot(cDx, cDy);
+        if (multiMovedDistRef.current >= 10) {
+          gestureStart.current.moved = true;
+          const scrollDelta = rotated90 ? -cDx : cDy;
+          scrollRemainder.current += scrollDelta * 6;
+          const sendScroll = Math.trunc(scrollRemainder.current);
+          if (Math.abs(sendScroll) >= 30) {
+            scrollRemainder.current -= sendScroll;
+            send("input:scroll", { dy: sendScroll });
+          }
         }
       }
       lastScrollCentroidRef.current = cur;
@@ -1055,7 +1068,6 @@ export function ScreenView({
   const onSurfacePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     clearLongPress();
     if (locked || zoom2x) return;
-    const countBefore = activeTouches.current.size;
     activeTouches.current.delete(e.pointerId);
 
     if (mouseMode === "off") {
@@ -1090,10 +1102,6 @@ export function ScreenView({
       return;
     }
 
-    if (countBefore >= 2 && !gestureStart.current.moved && mouseMode === "pad") {
-      send("input:mouse_click", { button: "right" });
-      return;
-    }
     if (activeTouches.current.size > 0) {
       lastScrollCentroidRef.current = computeCentroid();
       return;
@@ -1103,7 +1111,22 @@ export function ScreenView({
     scrollRemainder.current = 0;
 
     const wasMulti = hadMultiTouchRef.current;
+    const wasTwoFingerTap =
+      mouseMode === "pad" &&
+      maxTouchesRef.current === 2 &&
+      wasMulti &&
+      !dragLockRef.current &&
+      multiMovedDistRef.current < 10 &&
+      Date.now() - multiStartAtRef.current < 280;
+
     hadMultiTouchRef.current = false;
+    maxTouchesRef.current = 0;
+    multiMovedDistRef.current = 0;
+
+    if (wasTwoFingerTap) {
+      send("input:mouse_click", { button: "right" });
+      return;
+    }
     if (wasMulti || gestureStart.current.longFired || dragLockRef.current) return;
 
     if (!gestureStart.current.moved && Date.now() - gestureStart.current.time < 320) {
