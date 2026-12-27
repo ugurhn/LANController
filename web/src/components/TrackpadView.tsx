@@ -281,28 +281,13 @@ export function TrackpadView({
         }
       }}
       className={`relative rounded-3xl lc-trackpad-surface border touch-none flex flex-col items-center justify-center gap-1.5 px-4 text-center select-none ${
-        expanded ? "flex-1 min-h-0" : "h-48"
+        expanded ? "flex-1 min-h-0" : "h-[50vh] min-h-[320px] max-h-[540px]"
       } ${
         isDragging || sniper
           ? "border-[#E11D48]/65 shadow-[inset_0_0_32px_rgba(225,29,72,0.14)]"
           : "border-white/10"
       }`}
     >
-      {!expanded && (
-        <button
-          type="button"
-          aria-label={t.expandTrackpad}
-          onPointerDown={(e) => e.stopPropagation()}
-          onPointerUp={(e) => e.stopPropagation()}
-          onClick={(e) => {
-            e.stopPropagation();
-            setExpanded(true);
-          }}
-          className="absolute top-2.5 right-2.5 min-w-[40px] min-h-[40px] rounded-xl bg-black/55 border border-white/12 text-slate-200 flex items-center justify-center active:bg-[#222226]"
-        >
-          <ArrowsOut size={17} aria-hidden="true" />
-        </button>
-      )}
       <span className={`text-xs font-semibold tracking-wider ${isDragging || sniper ? "text-rose-300" : "text-slate-300"}`}>
         TRACKPAD ({sniper ? t.trackpadPrecision : t.trackpadNormal})
       </span>
@@ -445,38 +430,48 @@ export function TrackpadView({
   }
 
   return (
-    <div className="flex flex-col gap-3.5">
-      <div className="flex items-center gap-2 overflow-x-auto lc-scroll-hidden pb-0.5">
+    <div className="flex flex-col gap-4">
+      <div className="flex items-center gap-2">
+        <div className="flex-1 min-w-0 flex items-center gap-2 overflow-x-auto lc-scroll-hidden pb-0.5">
+          <button
+            type="button"
+            aria-label={t.refreshWindows}
+            onClick={() => send("system:windows_list")}
+            className="min-w-[44px] min-h-[44px] rounded-xl lc-surface text-slate-200 flex items-center justify-center shrink-0 active:bg-[#222226]"
+          >
+            <ArrowsClockwise size={17} aria-hidden="true" />
+          </button>
+          {windows.slice(0, 8).map((w) => {
+            const isSelected = targetHwnd === w.hwnd || (!targetHwnd && w.active);
+            return (
+              <button
+                key={w.hwnd}
+                type="button"
+                aria-pressed={isSelected}
+                onClick={() => {
+                  setTargetHwnd(w.hwnd);
+                  send("system:window_focus", { hwnd: w.hwnd });
+                }}
+                className={`min-h-[44px] px-3.5 rounded-xl text-xs max-w-[168px] truncate shrink-0 border flex items-center gap-2 ${
+                  isSelected
+                    ? "bg-[#E11D48] border-[#E11D48] text-white font-semibold"
+                    : "bg-[#0C0C0E] border-white/10 text-slate-200 active:bg-[#161618]"
+                }`}
+              >
+                {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-white shrink-0" aria-hidden="true" />}
+                <span className="truncate">{w.process || w.title}</span>
+              </button>
+            );
+          })}
+        </div>
         <button
           type="button"
-          aria-label={t.refreshWindows}
-          onClick={() => send("system:windows_list")}
-          className="min-w-[44px] min-h-[44px] rounded-xl lc-surface text-slate-200 flex items-center justify-center shrink-0 active:bg-[#222226]"
+          aria-label={t.expandTrackpad}
+          onClick={() => setExpanded(true)}
+          className="min-w-[44px] min-h-[44px] rounded-xl lc-surface text-slate-100 flex items-center justify-center shrink-0 active:bg-[#222226]"
         >
-          <ArrowsClockwise size={17} aria-hidden="true" />
+          <ArrowsOut size={18} aria-hidden="true" />
         </button>
-        {windows.slice(0, 8).map((w) => {
-          const isSelected = targetHwnd === w.hwnd || (!targetHwnd && w.active);
-          return (
-            <button
-              key={w.hwnd}
-              type="button"
-              aria-pressed={isSelected}
-              onClick={() => {
-                setTargetHwnd(w.hwnd);
-                send("system:window_focus", { hwnd: w.hwnd });
-              }}
-              className={`min-h-[44px] px-3.5 rounded-xl text-xs max-w-[168px] truncate shrink-0 border flex items-center gap-2 ${
-                isSelected
-                  ? "bg-[#E11D48] border-[#E11D48] text-white font-semibold"
-                  : "bg-[#0C0C0E] border-white/10 text-slate-200 active:bg-[#161618]"
-              }`}
-            >
-              {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-white shrink-0" aria-hidden="true" />}
-              <span className="truncate">{w.process || w.title}</span>
-            </button>
-          );
-        })}
       </div>
 
       {trackpadSurface}
@@ -485,7 +480,7 @@ export function TrackpadView({
         <button
           type="button"
           onClick={handleLeftClickBtn}
-          className="min-h-[44px] rounded-xl lc-card text-xs font-medium text-slate-200 active:bg-[#161618]"
+          className="min-h-[48px] rounded-xl lc-card text-xs font-semibold text-slate-100 active:bg-[#161618]"
         >
           {t.leftClick}
         </button>
@@ -493,10 +488,10 @@ export function TrackpadView({
           type="button"
           aria-pressed={isDragging}
           onClick={toggleDragLock}
-          className={`min-h-[44px] rounded-xl flex items-center justify-center gap-1.5 text-xs font-medium border ${
+          className={`min-h-[48px] rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold border ${
             isDragging
               ? "bg-[#E11D48] border-[#E11D48] text-white"
-              : "bg-[#0C0C0E] border-white/10 text-slate-200 active:bg-[#161618]"
+              : "bg-[#0C0C0E] border-white/10 text-slate-100 active:bg-[#161618]"
           }`}
         >
           <HandGrabbing size={16} aria-hidden="true" /> {t.drag}
@@ -504,7 +499,7 @@ export function TrackpadView({
         <button
           type="button"
           onClick={() => send("input:mouse_click", { button: "right" })}
-          className="min-h-[44px] rounded-xl lc-card text-xs font-medium text-slate-200 active:bg-[#161618]"
+          className="min-h-[48px] rounded-xl lc-card text-xs font-semibold text-slate-100 active:bg-[#161618]"
         >
           {t.rightClick}
         </button>

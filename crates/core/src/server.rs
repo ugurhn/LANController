@@ -246,7 +246,7 @@ pub fn build_router(state: AppState) -> Router {
 }
 
 async fn health() -> Json<Value> {
-    Json(json!({ "ok": true, "version": "2.0.0" }))
+    Json(json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }))
 }
 
 async fn auth_check(
